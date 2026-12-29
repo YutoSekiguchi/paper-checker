@@ -1,0 +1,823 @@
+import { useState as S, useEffect as E, useMemo as M, useRef as R } from 'react'
+import { createRoot } from 'react-dom/client'
+import {
+  Boundary,
+  Workspace,
+  Dialog,
+  Btn,
+  Tag,
+  Link,
+  Heading,
+  Field,
+  Section,
+  Blank,
+  Switches,
+  SearchBox,
+  FileBtn,
+  Meter,
+  useKeys,
+  useApp,
+  form,
+  required,
+} from './ui'
+import {
+  uid,
+  localDay,
+  dateText,
+  daysLeft,
+  countdown,
+  clock,
+  safeURL,
+  download,
+  csv,
+  textOf,
+  replaceBy,
+  clamp,
+  repoLink,
+} from './data'
+import './app.css'
+
+import {
+  ScanSearch,
+  Files,
+  Database,
+  MessageSquare,
+  Plus,
+  Download,
+  Pencil,
+  Trash2,
+  Check,
+  CheckCircle2,
+  AlertTriangle,
+  BookOpen,
+  FileText,
+  ArrowRight,
+  FileUp,
+  Search,
+  Globe2,
+  RotateCcw,
+  FlaskConical,
+} from 'lucide-react'
+import {
+  demo,
+  empty,
+  validate,
+  kinds,
+  origins,
+  template,
+  parseMetrics,
+  aggregate,
+  analyze,
+  translationHints,
+} from './model'
+import { docs, readDocument } from './reader'
+const nav = [
+  ['issues', 'チェック', ScanSearch],
+  ['documents', '資料', Files],
+  ['metrics', '基準値', Database],
+  ['bilingual', '日英比較', Globe2],
+  ['reviews', '査読対応', MessageSquare],
+]
+const guide = [
+  [
+    '資料を登録',
+    'PDF、Word、PowerPoint、LaTeX、BibTeXなどをテキストにして登録します。図の見出し・レイアウトによっては読み取りが不完全です。',
+  ],
+  [
+    '基準値を追加',
+    '分析結果と名称・別名・単位・許容差・出典を対応付けます。集計前の数値CSVから平均値等を登録することもできます。',
+  ],
+  [
+    '候補から原文へ',
+    '候補を選択して、該当行と出典を確認します。修正はアプリ内のテキストだけに反映されるため、提出元のファイルにも反映してください。',
+  ],
+  [
+    '確認を記録',
+    '対応内容や除外理由を記録します。資料に変更があれば再計算します。査読対応や日英比較も併せて利用できます。',
+  ],
+]
+const privacy = '照合は端末内で行います。機械的な候補の抽出には見落としや誤検出があります。'
+const types = { documents: '資料', metrics: '基準値', reviews: '査読コメント', resolutions: '確認記録' }
+function App() {
+  const { data: d, set, notify, page, go } = useApp(),
+    [modal, A] = S(null),
+    [id, C] = S(''),
+    [status, V] = S('open'),
+    [type, F] = S(''),
+    [q, Q] = S(''),
+    [stats, Y] = S(null),
+    [target, T] = S(null),
+    [a, L] = S(''),
+    [b, Rt] = S(''),
+    [batch, J] = S(null),
+    [processing, G] = S('')
+  const { issues, matches } = M(() => analyze(d), [d.documents, d.metrics, d.reviews, d.resolutions])
+  const visible = issues.filter(
+    (r) =>
+      (status === 'all' || !!r.resolution === (status === 'done')) &&
+      (!type || type === r.type) &&
+      [r.title, r.text, r.detail].join(' ').toLowerCase().includes(q.toLowerCase()),
+  )
+  const curr = visible.find((x) => x.id === id) || visible[0],
+    source = d.documents.find((v) => v.id === curr?.doc)
+  const modalDoc = R(null)
+  const { k, x, line } = modal || {}
+  function open(k, x = {}, line = 0) {
+    A({ k, x, line })
+  }
+  E(() => {
+    if (line && modalDoc.current) {
+      const t = modalDoc.current,
+        from = t.value
+          .split('\n')
+          .slice(0, line - 1)
+          .reduce((n, s) => n + s.length + 1, 0)
+      t.focus()
+      t.setSelectionRange(
+        from,
+        t.value.indexOf('\n', from) < 0 ? t.value.length : t.value.indexOf('\n', from),
+      )
+      t.scrollTop = (line - 2) * parseFloat(getComputedStyle(t).lineHeight)
+    }
+  }, [line])
+  const many = (key, rows) => set({ ...d, [key]: [...rows, ...d[key]] })
+  function remove() {
+    if (confirm('この項目を削除しますか？')) {
+      set({ ...d, [k]: d[k].filter((r) => r.id !== x.id) })
+      A(null)
+      notify('削除しました')
+    }
+  }
+  function submit(fd) {
+    const obj = { ...x, ...form(fd), id: x.id || uid() }
+    if (k === 'metrics') {
+      required(obj.label)
+      obj.value = Number(obj.value)
+      obj.tolerance = Number(obj.tolerance)
+      if (!Number.isFinite(obj.value) || !Number.isFinite(obj.tolerance))
+        throw Error('有効な数値を入力してください。')
+      if (d.metrics.some((m) => m.label === obj.label && m.id !== obj.id))
+        throw Error('同名の基準値が登録されています。')
+    }
+    if (k === 'documents') {
+      required(obj.name)
+      required(obj.text)
+      if (obj.text.length > 400000) throw Error('40万文字以内に分けてください。')
+    }
+    if (k === 'reviews') {
+      required(obj.comment)
+      obj.done = fd.has('done')
+    }
+    if (k === 'resolutions') {
+      required(obj.reason)
+      obj.at = localDay()
+    }
+    set({ ...d, [k]: replaceBy(d[k], obj) })
+    A(null)
+    notify(k === 'resolutions' ? '確認を記録しました' : '保存して再チェックしました')
+  }
+  async function loadDocs(fs) {
+    if (fs.length > 15) throw Error('15件以内で選択してください。')
+    const rows = []
+    try {
+      for (const f of fs) {
+        G(f.name)
+        const text = await readDocument(f, (i, n) => G(f.name + ' ' + i + ' / ' + n))
+        if (text.length > 400000) throw Error(f.name + ' は40万文字以内に分けてください。')
+        rows.push({
+          id: uid(),
+          text,
+          name: f.name,
+          kind: /\.bib$/i.test(f.name)
+            ? '参考文献'
+            : /\.pptx$|slide|発表/i.test(f.name)
+              ? '発表資料'
+              : /訳|english|_en\b/i.test(f.name)
+                ? '翻訳版'
+                : '論文本文',
+        })
+      }
+      if (rows.length === 1) open('documents', rows[0])
+      else J({ kind: 'documents', rows })
+    } finally {
+      G('')
+    }
+  }
+  const input = (
+    <FileBtn variant="primary" icon={FileUp} multiple accept={docs + ',.bib'} onFile={loadDocs}>
+      資料を開く
+    </FileBtn>
+  )
+  const add = (k) => (
+    <Btn variant="primary" icon={Plus} onClick={() => open(k)}>
+      {types[k]}を追加
+    </Btn>
+  )
+  const share = () =>
+    csv('check-' + localDay() + '.csv', [
+      ['種類', '優先度', '候補', '詳細', '資料', '行', '抜粋', '照合元', '確認記録', '日付'],
+      ...visible.map((i) => [
+        i.type,
+        i.level,
+        i.title,
+        i.detail,
+        d.documents.find((x) => x.id === i.doc)?.name,
+        i.line || '',
+        i.text,
+        i.other,
+        i.resolution?.reason,
+        i.resolution?.at,
+      ]),
+    ])
+  const hints = translationHints(a, b)
+  const compareInput = (label, val, change, kind) => (
+    <Section title={label} className="stack compact">
+      <select
+        value=""
+        aria-label={label + 'の資料'}
+        onChange={(e) => change(d.documents.find((x) => x.id === e.target.value)?.text || '')}
+      >
+        <option value="">登録資料から本文を反映</option>
+        {[...d.documents]
+          .sort((x, y) => Number(y.kind === kind) - Number(x.kind === kind))
+          .map((x) => (
+            <option key={x.id} value={x.id}>
+              {x.name}
+            </option>
+          ))}
+      </select>
+      <textarea
+        aria-label={label}
+        rows={10}
+        placeholder="同じ内容の段落を貼り付けてください"
+        value={val}
+        onChange={(e) => change(e.target.value)}
+      />
+    </Section>
+  )
+  return (
+    <>
+      {processing && (
+        <div className="notice" role="status">
+          {processing}　読み込み中
+        </div>
+      )}
+      {page === 'issues' && (
+        <>
+          <Heading
+            title="提出前チェック"
+            note="数値・参照・引用・査読対応を照合し、確認したい箇所を抽出します。"
+          >
+            <Btn icon={Download} disabled={!visible.length} onClick={share}>
+              表示分をCSV
+            </Btn>
+            {input}
+          </Heading>
+          <div className="stack">
+            {!d.documents.length ? (
+              <Section>
+                <Blank
+                  title="論文やスライドを追加しましょう"
+                  note="資料を登録後、比較したい基準値を入力します。"
+                >
+                  <Btn onClick={() => open('documents')}>本文を貼り付ける</Btn>
+                </Blank>
+              </Section>
+            ) : (
+              <>
+                <div className="check-summary">
+                  {[
+                    ['未確認の候補', issues.filter((x) => !x.resolution).length, 'amber'],
+                    ['数値の一致', matches.filter((x) => x.ok).length + ' / ' + matches.length, 'green'],
+                    ['登録資料', d.documents.length, ''],
+                  ].map(([a, b, c]) => (
+                    <div key={a} className="panel">
+                      <small>{a}</small>
+                      <div className={'check-metric ' + c}>{b}</div>
+                    </div>
+                  ))}
+                </div>
+                {!d.metrics.length && (
+                  <div className="notice between">
+                    <span>数値の照合には基準値と別名を登録します。</span>
+                    <Btn onClick={() => go('metrics')}>基準値へ</Btn>
+                  </div>
+                )}
+                <div className="between">
+                  <div className="row grow">
+                    <SearchBox value={q} set={Q} placeholder="指摘・原文を検索" />
+                    <select value={type} aria-label="種類を絞り込み" onChange={(e) => F(e.target.value)}>
+                      <option value="">全種類</option>
+                      {['数値', '参照', '引用', '統計', 'データ由来', '査読', '下書き'].map((v) => (
+                        <option key={v}>{v}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <Switches
+                    value={status}
+                    set={V}
+                    items={[
+                      ['open', '未確認'],
+                      ['done', '確認済み'],
+                      ['all', 'すべて'],
+                    ]}
+                  />
+                </div>
+                {curr ? (
+                  <div className="check-grid">
+                    <div className="stack compact check-left">
+                      {visible.map((r) => (
+                        <button
+                          className="issue-row"
+                          key={r.id}
+                          aria-pressed={curr.id === r.id}
+                          onClick={() => C(r.id)}
+                        >
+                          {r.resolution ? (
+                            <CheckCircle2 size={19} className="green" />
+                          ) : (
+                            <AlertTriangle size={18} className={r.level === '確認' ? 'amber' : 'red'} />
+                          )}
+                          <div className="grow stack compact">
+                            <b>{r.title}</b>
+                            <div className="row tight">
+                              <Tag tone={r.resolution ? 'green' : 'gray'}>{r.type}</Tag>
+                              <small>
+                                {d.documents.find((x) => x.id === r.doc)?.name || '登録情報'}{' '}
+                                {r.line ? '・ ' + r.line + '行目' : ''}
+                              </small>
+                            </div>
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                    <Section
+                      title={curr.title}
+                      actions={
+                        <Tag tone={curr.resolution ? 'green' : curr.level === '確認' ? 'amber' : 'red'}>
+                          {curr.resolution ? '確認済み' : curr.level}
+                        </Tag>
+                      }
+                      className="sticky stack"
+                    >
+                      <p>{curr.detail}</p>
+                      <div className="stack compact">
+                        <small>
+                          {source?.name || '関連情報'} {curr.line ? curr.line + '行目' : ''}
+                        </small>
+                        <div className="evidence">{curr.text || '記載なし'}</div>
+                        {curr.other && <small>照合元　{curr.other}</small>}
+                      </div>
+                      {curr.resolution && (
+                        <div className="notice green">
+                          <b>{curr.resolution.at}</b>
+                          <p>{curr.resolution.reason}</p>
+                        </div>
+                      )}
+                      <div className="row">
+                        {source ? (
+                          <Btn icon={Pencil} onClick={() => open('documents', source, curr.line)}>
+                            原文を編集
+                          </Btn>
+                        ) : (
+                          <Btn onClick={() => go(curr.type === '査読' ? 'reviews' : 'metrics')}>
+                            登録内容を確認
+                          </Btn>
+                        )}
+                        {curr.resolution ? (
+                          <Btn
+                            icon={RotateCcw}
+                            onClick={() =>
+                              set({ ...d, resolutions: d.resolutions.filter((v) => v.id !== curr.id) })
+                            }
+                          >
+                            未確認に戻す
+                          </Btn>
+                        ) : (
+                          <Btn
+                            variant="primary"
+                            icon={Check}
+                            onClick={() => open('resolutions', { id: curr.id })}
+                          >
+                            確認を記録
+                          </Btn>
+                        )}
+                      </div>
+                      <small>
+                        元ファイルは変更しません。抽出したテキストと実際の提出物を照らし合わせてください。
+                      </small>
+                    </Section>
+                  </div>
+                ) : (
+                  <Section>
+                    <Blank
+                      icon={CheckCircle2}
+                      title="表示対象の候補はありません"
+                      note="見落としがない保証ではありません。基準値や図表を原本でも確認してください。"
+                    />
+                  </Section>
+                )}
+              </>
+            )}
+          </div>
+        </>
+      )}
+      {page === 'documents' && (
+        <>
+          <Heading title="資料" note="PDF、DOCX、PPTX、LaTeX、BibTeX、テキストを登録できます。">
+            <Btn onClick={() => open('documents')} icon={Plus}>
+              貼り付ける
+            </Btn>
+            {input}
+          </Heading>
+          <div className="stack">
+            <p className="notice">
+              図の中の文字・画像のみのPDFは対象外です。原本と異なる順に抽出されることがあります。
+            </p>
+            <div className="cards">
+              {d.documents.map((x) => (
+                <Section key={x.id} className="stack">
+                  <div className="between">
+                    <Tag>{x.kind}</Tag>
+                    <small>{x.text.length.toLocaleString()}字</small>
+                  </div>
+                  <h3>{x.name}</h3>
+                  <p className="pre muted">
+                    {x.text.slice(0, 140)}
+                    {x.text.length > 140 ? '…' : ''}
+                  </p>
+                  <div className="between">
+                    <Btn icon={Pencil} onClick={() => open('documents', x)}>
+                      編集
+                    </Btn>
+                    <Btn
+                      icon={Download}
+                      variant="ghost"
+                      onClick={() => download(x.name + '.txt', x.text)}
+                    >
+                      本文を保存
+                    </Btn>
+                  </div>
+                </Section>
+              ))}
+            </div>
+          </div>
+        </>
+      )}
+      {page === 'metrics' && (
+        <>
+          <Heading
+            title="数値の照合"
+            note="分析結果と本文、翻訳、スライドの数値を同じ基準で確認します。"
+          >
+            {add('metrics')}
+          </Heading>
+          <div className="stack">
+            <Section className="stack compact">
+              <div className="row">
+                <Btn icon={Download} onClick={() => download('metrics.csv', '\uFEFF' + template)}>
+                  CSV見本
+                </Btn>
+                <FileBtn
+                  accept=".csv,.tsv"
+                  onFile={async (f) => J({ kind: 'metrics', rows: parseMetrics(await textOf(f, 2)) })}
+                >
+                  基準値CSV
+                </FileBtn>
+                <FileBtn
+                  icon={FlaskConical}
+                  accept=".csv,.tsv"
+                  onFile={async (f) => {
+                    Y(aggregate(await textOf(f, 8)))
+                    T(f.name)
+                  }}
+                >
+                  生データCSVを集計
+                </FileBtn>
+              </div>
+              <small>
+                生データの集計は空欄を除外。抽出された数値列の件数、平均、標本標準偏差を確認し、登録する値を選べます。
+              </small>
+            </Section>
+            {d.metrics.length ? (
+              d.metrics.map((m) => (
+                <Section
+                  key={m.id}
+                  title={m.label}
+                  actions={
+                    <Btn icon={Pencil} onClick={() => open('metrics', m)}>
+                      編集
+                    </Btn>
+                  }
+                >
+                  <div className="row">
+                    <strong>
+                      {m.value}
+                      {m.unit} ± {m.tolerance}
+                      {m.unit}
+                    </strong>
+                    <Tag tone={['実測', '集計・変換'].includes(m.origin) ? 'green' : 'amber'}>
+                      {m.origin}
+                    </Tag>
+                    <small>{m.source}</small>
+                  </div>
+                  <div className="scroller">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>資料</th>
+                          <th>検出値</th>
+                          <th>照合</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {d.documents
+                          .filter((x) => x.kind !== '参考文献')
+                          .map((doc) => {
+                            const items = matches.filter((t) => t.doc === doc.id && t.metric === m.id)
+                            return (
+                              <tr key={doc.id}>
+                                <td>{doc.name}</td>
+                                <td>
+                                  {items.slice(0, 15).map((t, j) => (
+                                    <Btn
+                                      key={j}
+                                      variant="ghost small"
+                                      onClick={() => open('documents', doc, t.line)}
+                                    >
+                                      {t.actual}（{t.line}行）
+                                    </Btn>
+                                  ))}
+                                  {items.length > 15 ? 'ほか' + (items.length - 15) + '件' : ''}
+                                </td>
+                                <td>
+                                  <Tag
+                                    tone={
+                                      !items.length ? 'gray' : items.every((t) => t.ok) ? 'green' : 'red'
+                                    }
+                                  >
+                                    {!items.length
+                                      ? '未検出'
+                                      : items.every((t) => t.ok)
+                                        ? '一致'
+                                        : '要確認'}
+                                  </Tag>
+                                </td>
+                              </tr>
+                            )
+                          })}
+                      </tbody>
+                    </table>
+                  </div>
+                </Section>
+              ))
+            ) : (
+              <Blank
+                title="比較の基準を登録してください"
+                note="例えば「参加者数」「24」「名」と、英語の別名「participants」を入力します。"
+              />
+            )}
+          </div>
+        </>
+      )}
+      {page === 'bilingual' && (
+        <>
+          <Heading
+            title="日英の段落を比較"
+            note="同じ箇所を並べて、数値や否定、増減表現の違いを確認します。"
+          >
+            <Btn
+              onClick={() => {
+                L('')
+                Rt('')
+              }}
+            >
+              入力をクリア
+            </Btn>
+          </Heading>
+          <div className="stack">
+            <div className="grid2">
+              {compareInput('日本語', a, L, '論文本文')}
+              {compareInput('英語', b, Rt, '翻訳版')}
+            </div>
+            <Section title="確認の手がかり">
+              {!a.trim() || !b.trim() ? (
+                <p className="muted">両方の文章を入力してください。</p>
+              ) : (
+                <div className="stack compact">
+                  {hints.length ? (
+                    hints.map((h) => (
+                      <p className="notice amber" key={h}>
+                        {h}
+                      </p>
+                    ))
+                  ) : (
+                    <p>対象となる語の違いは検出されませんでした。</p>
+                  )}
+                  <small>
+                    語句と数値の出現を比較しています。意味の等価性や翻訳の正確さは判定できません。この画面への入力は保存しません。
+                  </small>
+                </div>
+              )}
+            </Section>
+          </div>
+        </>
+      )}
+      {page === 'reviews' && (
+        <>
+          <Heading title="査読対応" note="修正した語句が論文本文に残っているかを再チェックします。">
+            {add('reviews')}
+          </Heading>
+          <Section>
+            <div className="list">
+              {d.reviews.map((r) => (
+                <article key={r.id} className="stack compact">
+                  <div className="between">
+                    <Tag tone={r.done ? 'green' : 'amber'}>{r.done ? '対応済み' : '未完了'}</Tag>
+                    <Btn onClick={() => open('reviews', r)}>編集</Btn>
+                  </div>
+                  <h3>{r.comment}</h3>
+                  <p className="pre">{r.response}</p>
+                  <small>
+                    {r.location}　検索する語句　{r.anchor || '未設定'}
+                  </small>
+                </article>
+              ))}
+              {!d.reviews.length && <Blank title="指摘を登録してください" />}
+            </div>
+          </Section>
+        </>
+      )}
+      {modal && (
+        <Dialog
+          wide={k === 'documents'}
+          title={
+            types[k] + (k === 'resolutions' ? '' : d[k].some((r) => r.id === x.id) ? 'を編集' : 'を追加')
+          }
+          close={() => A(null)}
+          submit={submit}
+          extra={
+            k !== 'resolutions' &&
+            d[k].some((r) => r.id === x.id) && (
+              <Btn variant="ghost warning" icon={Trash2} onClick={remove}>
+                削除
+              </Btn>
+            )
+          }
+        >
+          {k === 'documents' && (
+            <>
+              <div className="grid2">
+                <Field label="資料名">
+                  <input name="name" required defaultValue={x.name} />
+                </Field>
+                <Field label="種類">
+                  <select name="kind" defaultValue={x.kind}>
+                    {kinds.map((t) => (
+                      <option key={t}>{t}</option>
+                    ))}
+                  </select>
+                </Field>
+              </div>
+              <Field
+                label={'本文' + (line ? ' ・ ' + line + '行目' : '')}
+                hint="このアプリ内のコピーだけを変更します。"
+              >
+                <textarea
+                  className="ref-text"
+                  ref={modalDoc}
+                  name="text"
+                  defaultValue={x.text}
+                  maxLength={400000}
+                  required
+                />
+              </Field>
+            </>
+          )}
+          {k === 'metrics' && (
+            <>
+              <Field label="指標名">
+                <input name="label" required defaultValue={x.label} placeholder="例　平均移動時間" />
+              </Field>
+              <Field label="別名（カンマ区切り）">
+                <input name="aliases" defaultValue={x.aliases} placeholder="MT,mean movement time" />
+              </Field>
+              <div className="grid3">
+                <Field label="基準値">
+                  <input required type="number" step="any" name="value" defaultValue={x.value} />
+                </Field>
+                <Field label="単位">
+                  <input name="unit" defaultValue={x.unit} placeholder="ms" />
+                </Field>
+                <Field label="許容差 ±">
+                  <input
+                    required
+                    name="tolerance"
+                    type="number"
+                    min="0"
+                    step="any"
+                    defaultValue={x.tolerance ?? 0}
+                  />
+                </Field>
+              </div>
+              <Field label="データの由来">
+                <select name="origin" defaultValue={x.origin || '未確認'}>
+                  {origins.map((k) => (
+                    <option key={k}>{k}</option>
+                  ))}
+                </select>
+              </Field>
+              <Field label="照合元のファイル名・列・分析条件">
+                <input name="source" defaultValue={x.source} />
+              </Field>
+            </>
+          )}
+          {k === 'reviews' && (
+            <>
+              <Field label="指摘">
+                <textarea name="comment" defaultValue={x.comment} required />
+              </Field>
+              <Field label="回答">
+                <textarea name="response" defaultValue={x.response} />
+              </Field>
+              <Field label="修正箇所">
+                <input name="location" defaultValue={x.location} />
+              </Field>
+              <Field label="論文本文で検索する語句">
+                <input name="anchor" defaultValue={x.anchor} />
+              </Field>
+              <label className="check">
+                <input type="checkbox" name="done" defaultChecked={x.done} />
+                対応済み
+              </label>
+            </>
+          )}
+          {k === 'resolutions' && (
+            <Field label="確認結果・対応内容">
+              <textarea required name="reason" placeholder="原典や共著者との照合結果を記入" />
+            </Field>
+          )}
+        </Dialog>
+      )}
+      {batch && (
+        <Dialog
+          title={batch.rows.length + '件を取り込む'}
+          close={() => J(null)}
+          submit={() => {
+            many(batch.kind, batch.rows)
+            J(null)
+            notify('取り込みました')
+          }}
+          save="追加"
+        >
+          <ul>
+            {batch.rows.map((x) => (
+              <li key={x.id}>
+                {x.name || x.label}　{x.kind || String(x.value) + x.unit}
+              </li>
+            ))}
+          </ul>
+        </Dialog>
+      )}
+      {stats && (
+        <Dialog title="登録したい集計値を選択" close={() => Y(null)}>
+          <p className="muted">{target}　空欄を除いた数値列のみ</p>
+          {stats.map((r) => (
+            <div className="stack compact" key={r.key}>
+              <h3>{r.key}</h3>
+              <div className="row">
+                {[
+                  ['件数', r.n],
+                  ['平均', r.mean],
+                  ['標本SD', r.sd],
+                ]
+                  .filter((t) => t[1] != null)
+                  .map(([key, v]) => (
+                    <Btn
+                      key={key}
+                      onClick={() => {
+                        Y(null)
+                        open('metrics', {
+                          label: r.key + 'の' + key,
+                          source: target + ' / ' + r.key + ' / ' + key,
+                          origin: '集計・変換',
+                          value: Number(v.toPrecision(12)),
+                        })
+                      }}
+                    >
+                      {key}　{Number(v.toPrecision(8))}
+                    </Btn>
+                  ))}
+              </div>
+            </div>
+          ))}
+        </Dialog>
+      )}
+    </>
+  )
+}
+createRoot(document.getElementById('root')).render(
+  <Boundary>
+    <Workspace {...{ App, demo, empty, validate, nav, guide, privacy }} />
+  </Boundary>,
+)

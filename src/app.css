@@ -1,0 +1,97 @@
+.check-summary {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+.check-metric {
+  font-size: 30px;
+  font-weight: 670;
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+}
+.issue-row {
+  display: flex;
+  text-align: left;
+  align-items: flex-start;
+  gap: 11px;
+  width: 100%;
+  padding: 15px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  line-height: 1.6;
+}
+.issue-row[aria-pressed='true'] {
+  border-color: var(--accent);
+  background: var(--tint);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+.issue-row:hover {
+  border-color: var(--accent);
+}
+.issue-row .tag {
+  font-size: 11px;
+}
+.evidence {
+  background: var(--bg);
+  border-radius: 10px;
+  padding: 16px;
+  line-height: 1.9;
+  max-height: 270px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.check-grid {
+  display: grid;
+  grid-template-columns: minmax(290px, 1fr) minmax(0, 1.25fr);
+  gap: 16px;
+  align-items: start;
+}
+.check-grid > * {
+  min-width: 0;
+}
+.ref-text {
+  min-height: 285px;
+  font-family: var(--mono);
+  font-size: 14px;
+}
+.docs-heading h3 {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.check-summary .panel {
+  padding: 16px 20px;
+}
+@media (max-width: 1040px) {
+  .check-grid {
+    grid-template-columns: 1fr;
+  }
+  .check-left {
+    max-height: 340px;
+    overflow: auto;
+  }
+}
+@media (max-width: 520px) {
+  .check-summary {
+    gap: 6px;
+  }
+  .check-summary .panel {
+    padding: 12px 9px;
+  }
+  .check-summary small {
+    font-size: 11px;
+  }
+  .check-metric {
+    font-size: 22px;
+  }
+  .check-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .issue-row {
+    padding: 12px;
+  }
+  .check-left {
+    max-height: 240px;
+  }
+}

@@ -1,0 +1,381 @@
+import Papa from 'papaparse'
+import { uid } from './data.js'
+export const kinds = ['論文本文', '翻訳版', '発表資料', '補足資料', '参考文献']
+export const origins = ['実測', '集計・変換', '推定・補完', '生成・例示', '未確認']
+export const empty = { documents: [], metrics: [], reviews: [], resolutions: [] }
+export const validate = (d) =>
+  d &&
+  Object.keys(empty).every(
+    (k) => Array.isArray(d[k]) && d[k].every((x) => x && typeof x.id === 'string'),
+  ) &&
+  d.documents.every(
+    (x) => typeof x.name === 'string' && typeof x.text === 'string' && kinds.includes(x.kind),
+  ) &&
+  d.metrics.every(
+    (x) =>
+      typeof x.label === 'string' &&
+      typeof x.unit === 'string' &&
+      typeof x.aliases === 'string' &&
+      Number.isFinite(x.value) &&
+      Number.isFinite(x.tolerance) &&
+      x.tolerance >= 0 &&
+      origins.includes(x.origin),
+  ) &&
+  d.reviews.every((r) => typeof r.comment === 'string' && typeof r.anchor === 'string')
+export const demo = {
+  documents: [
+    {
+      id: 'a',
+      name: '原稿 v3',
+      kind: '論文本文',
+      text: '1. 参加者\n本実験には24名の参加者が参加した。\n\n2. 結果\n平均移動時間は 820 ms、エラー率は 4.2% だった。\n図1に作業時間を示す。図3も参照。\n図1：操作時間の分布\n\n3. 考察\n操作環境の差に注意が必要である。\n比較手法については \\cite{example2025} を参照。',
+    },
+    {
+      id: 'b',
+      name: '英語版 v2',
+      kind: '翻訳版',
+      text: 'We recruited 24 participants.\nMean movement time was 0.82 s.\nError rate was 4.8%.\nThe effect was significant (p = .09).',
+    },
+    {
+      id: 'c',
+      name: '口頭発表',
+      kind: '発表資料',
+      text: '参加者数：20名\n平均移動時間：820 ms\nエラー率：4.2%\n図1 操作時間の分布',
+    },
+  ],
+  metrics: [
+    ['参加者数', '参加者,participants,sample size', 24, '名', 0, '実測', '参加者一覧'],
+    ['平均移動時間', 'mean movement time,MT', 820, 'ms', 1, '集計・変換', '集計表 A列'],
+    ['エラー率', 'error rate,ER', 4.2, '%', 0.05, '集計・変換', '集計表 B列'],
+  ].map(([label, aliases, value, unit, tolerance, origin, source], i) => ({
+    id: 'm' + i,
+    label,
+    aliases,
+    value,
+    unit,
+    tolerance,
+    origin,
+    source,
+  })),
+  reviews: [
+    {
+      id: 'r1',
+      comment: '参加者数の根拠を追加',
+      anchor: 'サンプルサイズ',
+      location: '1. 参加者',
+      response: '',
+      done: false,
+    },
+  ],
+  resolutions: [],
+}
+const normalize = (s) =>
+  String(s).normalize('NFKC').replace(/[−﹣]/g, '-').replace(/\\%/g, '%').replace(/\s+/g, ' ').trim()
+const rxEscape = (s) => s.replace(/[.*+?^$()|[\]\\]/g, '\\$&')
+export function unitValue(v, unit, target) {
+  const norm = (x) =>
+    ({
+      秒: 's',
+      秒間: 's',
+      ミリ秒: 'ms',
+      人: '名',
+      名: '名',
+      participants: '名',
+      participant: '名',
+      subjects: '名',
+      パーセント: '%',
+      sec: 's',
+      seconds: 's',
+      second: 's',
+      milliseconds: 'ms',
+      msec: 'ms',
+      度: '°',
+    })[x.toLowerCase()] || x.toLowerCase()
+  const a = norm(unit || ''),
+    b = norm(target || '')
+  if (!a || !b || a === b) return v
+  if (a === 's' && b === 'ms') return v * 1000
+  if (a === 'ms' && b === 's') return v / 1000
+  return null
+}
+function metricRegex(m) {
+  const patterns = [m.label, ...m.aliases.split(/[,、;|]/)]
+    .map(normalize)
+    .filter(Boolean)
+    .sort((a, b) => b.length - a.length)
+    .map(
+      (x) =>
+        (/^[a-z]/i.test(x) ? '(?<![a-z])' : '') + rxEscape(x) + (/[a-z]$/i.test(x) ? '(?![a-z])' : ''),
+    )
+  const text = '(?:' + patterns.join('|') + ')'
+  const val = '([-+]?(?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?|[-+]?\\.\\d+)'
+  const unit =
+    '(milliseconds|seconds|second|subjects|participants|participant|msec|sec|ms\\b|ms(?=[^a-z])|s\\b|ミリ秒|秒間|秒|%|パーセント|名|人|°|度|mm\\b|cm\\b|kg\\b|g\\b)?'
+  return [
+    new RegExp(
+      text +
+        '\\s*(?:\\([^)]{0,10}\\))?\\s*(?:=|:|は|が|の|約|was|were|is|of|を|n\\s*=|\\s){0,6}\\s*' +
+        val +
+        '\\s*' +
+        unit,
+      'giu',
+    ),
+    new RegExp(val + '\\s*(名|人|%|ms|s|秒)?\\s*(?:の)?\\s*' + text, 'giu'),
+  ]
+}
+export const template = Papa.unparse([
+  ['label', 'value', 'unit', 'tolerance', 'aliases', 'origin', 'source'],
+  ['参加者数', '24', '名', '0', '参加者,participants', '実測', '参加者一覧'],
+  ['平均移動時間', '820', 'ms', '1', 'mean movement time,MT', '集計・変換', '分析結果.csv'],
+])
+export function parseMetrics(input) {
+  const out = Papa.parse(input.trim(), {
+    header: true,
+    skipEmptyLines: 'greedy',
+    transformHeader: (s) => s.trim(),
+  })
+  if (out.errors.length || !out.data.length || out.data.length > 250)
+    throw Error('指標CSVの列・形式を確認してください。最大250件です。')
+  return out.data.map((r, i) => {
+    const label = r.label || r['指標'],
+      value = r.value || r['値'],
+      tolerance = Number(r.tolerance || r['許容差'] || 0),
+      origin = r.origin || r['由来'] || '未確認'
+    if (
+      !label?.trim() ||
+      !value?.trim() ||
+      !Number.isFinite(Number(value)) ||
+      !(tolerance >= 0 && Number.isFinite(tolerance)) ||
+      !origins.includes(origin)
+    )
+      throw Error(i + 1 + '行目の指標・値・許容差・由来を確認してください。')
+    return {
+      id: uid(),
+      label: label.trim(),
+      value: Number(value),
+      unit: r.unit || r['単位'] || '',
+      aliases: r.aliases || r['別名'] || '',
+      origin,
+      tolerance,
+      source: r.source || r['出典'] || '',
+    }
+  })
+}
+function getlines(doc) {
+  return doc.text.split(/\r?\n/).flatMap((s, i) => {
+    if (!s.trim()) return []
+    return (s.match(/.{1,3000}/gu) || []).map((part) => ({
+      line: i + 1,
+      text: normalize(part),
+      doc: doc.id,
+    }))
+  })
+}
+const stopwords = /^(Fig(?:ure)?\.?|Table|図|表)\s*(\d+)\s*[:.．：　\- ]/iu
+export function analyze(d) {
+  const issues = [],
+    matches = [],
+    lines = new Map(),
+    refs = new Set(),
+    metrics = d.metrics.map((m) => [m, metricRegex(m)])
+  const found = new Set()
+  function add(row, level, type, title, detail, other = '') {
+    const id = JSON.stringify([row.doc, row.line, type, title, row.text.slice(0, 180), detail, other])
+    if (found.has(id)) return
+    found.add(id)
+    issues.push({ ...row, id, type, level, title, detail, other })
+  }
+  for (const doc of d.documents) {
+    const list = getlines(doc)
+    lines.set(doc.id, list)
+    for (const row of list)
+      for (const m of row.text.matchAll(/(?:@\w+\s*[{(]\s*|\\bibitem(?:\[[^\]]*\])?\s*\{)([^\s,}]+)/g))
+        refs.add(m[1])
+  }
+  for (const doc of d.documents) {
+    if (doc.kind === '参考文献') continue
+    const list = lines.get(doc.id),
+      figures = new Set(),
+      labels = new Set()
+    const fig = (s, n) => (/^t|表/i.test(s) ? '表' : '図') + n
+    for (const row of list) {
+      const m = row.text.match(stopwords)
+      if (m) figures.add(fig(m[1], m[2]))
+      for (const l of row.text.matchAll(/\\label\{([^}]+)}/g)) {
+        if (labels.has(l[1])) add(row, '確認', '参照', 'ラベルの重複', l[1])
+        labels.add(l[1])
+      }
+    }
+    for (const row of list) {
+      const t = row.text
+      if (/(?:TODO|FIXME|XXX+|未記入|要修正|要確認|仮置き|[?？]{2,}|#REF!|NaN|undefined)/i.test(t))
+        add(row, '確認', '下書き', '仮の表記が残っています', '確認後、提出版から取り除いてください。')
+      for (const m of t.matchAll(/\bp\s*([=<>≤≥])\s*(-?(?:\d+(?:\.\d+)?|\.\d+))/gi)) {
+        const p = Number(m[2])
+        if (p < 0 || p > 1)
+          add(
+            row,
+            '要修正候補',
+            '統計',
+            'p値が範囲外です',
+            '0から1までの値か、転記元を確認してください。',
+          )
+        else if (p === 0 && m[1] === '=')
+          add(row, '確認', '統計', 'p値が0と記載されています', '元の桁数と丸め処理を確認してください。')
+        else if (
+          p >= 0.05 &&
+          m[1] === '=' &&
+          /有意(?:であった|だった|差があ)|\bsignificant\b/i.test(t) &&
+          !/非有意|not (?:statistically )?significant|insignificant|no significant/i.test(t)
+        )
+          add(
+            row,
+            '確認',
+            '統計',
+            '有意性の記述を確認',
+            'p = ' +
+              p +
+              '。有意水準を仮に .05 とした場合の候補です。事前の基準と文脈を確認してください。',
+          )
+      }
+      for (const m of t.matchAll(/(?:\b(Fig(?:ure)?\.?|Table)|(図|表))\s*(\d+)/giu)) {
+        const key = fig(m[1] || m[2], m[3])
+        if (!figures.has(key) && !t.match(stopwords))
+          add(
+            row,
+            '確認',
+            '参照',
+            key + ' の見出しが未検出',
+            '同じ資料内に見出しが見つかりません。図の中の文字や別ファイルも確認してください。',
+          )
+      }
+      for (const m of t.matchAll(/\\(?:auto|eq|c|C)?ref\{([^}]+)}/g))
+        if (!labels.has(m[1])) add(row, '確認', '参照', '参照ラベルが未検出', m[1])
+      for (const m of t.matchAll(/\\(?:cite\w*|parencite|textcite)\*?(?:\[[^\]]*\]){0,2}\{([^}]+)}/g))
+        for (const key of m[1].split(',').map((s) => s.trim()))
+          if (!refs.has(key))
+            add(
+              row,
+              '確認',
+              '引用',
+              '引用キーが未検出',
+              key + ' のBibTeXまたはbibitemを確認してください。',
+            )
+      for (const [metric, patterns] of metrics) {
+        const local = new Set()
+        for (const rx of patterns)
+          for (const m of t.matchAll(rx)) {
+            const value = Number(m[1].replaceAll(',', '')),
+              u = m[2] || '',
+              converted = unitValue(value, u, metric.unit)
+            const key = String(value) + '|' + u
+            if (local.has(key)) continue
+            local.add(key)
+            const ok =
+              converted !== null && Math.abs(converted - metric.value) <= metric.tolerance + 1e-9
+            const actual = value + (u || ''),
+              expected = metric.value + metric.unit
+            matches.push({ ...row, metric: metric.id, actual, expected, ok })
+            const detail =
+              '記載 ' +
+              actual +
+              ' ／ 基準 ' +
+              expected +
+              ' （許容差 ±' +
+              metric.tolerance +
+              metric.unit +
+              '）'
+            if (!ok)
+              add(
+                row,
+                '要修正候補',
+                '数値',
+                metric.label + ' の' + (converted === null ? '単位' : '値') + 'を照合',
+                detail,
+                metric.source,
+              )
+            if (['推定・補完', '生成・例示', '未確認'].includes(metric.origin))
+              add(
+                row,
+                '確認',
+                'データ由来',
+                metric.label + ' は「' + metric.origin + '」',
+                '実測との区別、説明と使用範囲を確認してください。',
+                metric.source,
+              )
+          }
+      }
+    }
+  }
+  for (const m of d.metrics)
+    if (!matches.some((v) => v.metric === m.id) && d.documents.some((d) => d.kind !== '参考文献'))
+      add(
+        { doc: '', line: 0, text: m.aliases },
+        '確認',
+        '数値',
+        m.label + ' を検出できません',
+        '原稿での表記を「別名」に追加してください。',
+        m.source,
+      )
+  const body = d.documents
+    .filter((x) => x.kind === '論文本文')
+    .map((x) => normalize(x.text))
+    .join('\n')
+  for (const r of d.reviews)
+    if (!r.done || (r.anchor && !body.includes(normalize(r.anchor))))
+      add(
+        { doc: '', line: 0, text: r.comment },
+        '確認',
+        '査読',
+        r.done ? '修正語句を本文で再確認' : '査読対応が未完了',
+        r.anchor || r.location || '回答と修正箇所を記入してください。',
+      )
+  const done = new Map(d.resolutions.map((r) => [r.id, r]))
+  issues.sort((a, b) => Number(a.level === '確認') - Number(b.level === '確認'))
+  return { issues: issues.map((r) => ({ ...r, resolution: done.get(r.id) })), matches }
+}
+
+export function aggregate(text) {
+  const data = Papa.parse(text.trim(), { header: true, skipEmptyLines: 'greedy' })
+  if (data.errors.some((x) => x.type !== 'Delimiter')) throw Error('CSVの列数を確認してください。')
+  const result = []
+  for (const key of Object.keys(data.data[0] || {})) {
+    const arr = data.data.map((row) => normalize(row[key] || '')).filter((x) => x.length)
+    if (!arr.length || arr.some((x) => !Number.isFinite(Number(x)))) continue
+    const values = arr.map(Number),
+      mean = values.reduce((a, b) => a + b, 0) / values.length
+    result.push({
+      key,
+      n: values.length,
+      mean,
+      sd:
+        values.length > 1
+          ? Math.sqrt(values.reduce((sum, x) => sum + (x - mean) ** 2, 0) / (values.length - 1))
+          : null,
+    })
+  }
+  if (!result.length) throw Error('見出しと数値のみの列が必要です。空欄は集計から除きます。')
+  return result
+}
+export function translationHints(a, b) {
+  const result = []
+  if (!a.trim() || !b.trim()) return result
+  const nums = (s) => new Set(normalize(s).match(/(?<![\d.])(?:\d*\.)?\d+%?/gu) || [])
+  const x = nums(a),
+    y = nums(b)
+  const missing = (from, to) => [...from].filter((n) => !to.has(n))
+  if (missing(x, y).length) result.push('左だけにある数値　' + missing(x, y).join('、'))
+  if (missing(y, x).length) result.push('右だけにある数値　' + missing(y, x).join('、'))
+  for (const [name, rx] of [
+    [
+      '否定',
+      /ない|なかった|認めず|出来ず|みられず|有意差なし|有意でなく|非有意|\b(no|not|without|never|neither|didn.t|nonsignificant)\b/i,
+    ],
+    ['増加', /増加|上昇|増え|\b(increas\w*|higher|greater)\b/i],
+    ['減少', /減少|低下|減っ|\b(decreas\w*|lower|less|reduc\w*)\b/i],
+    ['不確実性', /可能性|示唆|かもしれ|\b(may|might|could|suggest\w*)\b/i],
+  ])
+    if (rx.test(a) !== rx.test(b))
+      result.push(name + 'を表す語が' + (rx.test(a) ? '左' : '右') + 'だけにあります。')
+  return result
+}
