@@ -8,6 +8,8 @@ import {
   aggregate,
   translationHints,
   parseMetrics,
+  parseReviews,
+  suggestMetrics,
   template,
   unitValue,
 } from '../src/model.js'
@@ -50,4 +52,32 @@ test('reference resolves across bib file', () => {
 test('source tags', () => {
   const r = analyze({ ...demo, metrics: [{ ...demo.metrics[0], origin: '生成・例示' }] })
   assert.ok(r.issues.some((i) => i.type === 'データ由来'))
+})
+
+test('candidate metrics compare bilingual documents without treating a reported value as verified', () => {
+  const groups = suggestMetrics(demo.documents)
+  assert.equal(groups.length, 3)
+  assert.deepEqual(
+    groups[0].options.map((x) => x.value),
+    [24, 20],
+  )
+  assert.deepEqual(
+    groups[1].options.map((x) => x.value),
+    [820],
+  )
+  assert.equal(groups[1].options[0].count, 3)
+  assert.equal(groups[2].options.length, 2)
+  assert.equal(suggestMetrics(demo.documents, demo.metrics).length, 0)
+  assert.deepEqual(suggestMetrics([{ text: '2025年, p<.05. 正答率は0.2。反応時間3人。' }]), [])
+})
+test('Research OS review transfer is idempotent and checks completion', () => {
+  const src =
+    '\uFEFF研究,査読者,コメント,回答,修正箇所,状態\r\nA,R1,"理由,追記",反映,4,完了\r\nA,R2,確認,,,確認待ち'
+  const data = parseReviews(src)
+  assert.equal(data.length, 2)
+  assert.equal(data[0].done, true)
+  assert.equal(data[1].done, false)
+  assert.ok(validate({ ...empty, reviews: data }))
+  assert.throws(() => parseReviews(src, data))
+  assert.throws(() => parseReviews(template))
 })

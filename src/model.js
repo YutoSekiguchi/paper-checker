@@ -21,7 +21,16 @@ export const validate = (d) =>
       x.tolerance >= 0 &&
       origins.includes(x.origin),
   ) &&
-  d.reviews.every((r) => typeof r.comment === 'string' && typeof r.anchor === 'string')
+  d.reviews.every(
+    (r) =>
+      typeof r.comment === 'string' &&
+      typeof r.anchor === 'string' &&
+      typeof r.done === 'boolean' &&
+      ['response', 'location', 'project', 'reviewer'].every(
+        (k) => r[k] === undefined || typeof r[k] === 'string',
+      ),
+  ) &&
+  d.resolutions.every((r) => typeof r.reason === 'string' && typeof r.at === 'string')
 export const demo = {
   documents: [
     {
@@ -81,8 +90,8 @@ export function unitValue(v, unit, target) {
       人: '名',
       名: '名',
       participants: '名',
-      participant: '名',
       subjects: '名',
+      participant: '名',
       パーセント: '%',
       sec: 's',
       seconds: 's',
@@ -120,7 +129,7 @@ function metricRegex(m) {
         unit,
       'giu',
     ),
-    new RegExp(val + '\\s*(名|人|%|ms|s|秒)?\\s*(?:の)?\\s*' + text, 'giu'),
+    new RegExp('(?<![\\d.])' + val + '\\s*(名|人|%|ms|s|秒)?\\s*(?:の)?\\s*' + text, 'giu'),
   ]
 }
 export const template = Papa.unparse([
@@ -378,4 +387,97 @@ export function translationHints(a, b) {
     if (rx.test(a) !== rx.test(b))
       result.push(name + 'を表す語が' + (rx.test(a) ? '左' : '右') + 'だけにあります。')
   return result
+}
+
+// Suggestions only. Values must be checked against the original analysis before registration.
+const common = [
+  ['参加者数', '参加者,participants,participant,sample size,subjects,被験者,実験参加者', '名'],
+  ['平均移動時間', '移動時間,mean movement time,movement time,MT', 'ms'],
+  ['平均反応時間', '反応時間,mean reaction time,reaction time,RT', 'ms'],
+  ['平均回答時間', '回答時間,mean response time,response time', 'ms'],
+  ['エラー率', '誤答率,error rate,ER', '%'],
+  ['正答率', 'accuracy,correct answer rate', '%'],
+  ['成功率', 'success rate', '%'],
+  ['通過率', '合格率,pass rate', '%'],
+].map(([label, aliases, unit]) => ({ label, aliases, unit }))
+export function suggestMetrics(documents, metrics = []) {
+  const fieldNames = (m) =>
+    [m.label, ...m.aliases.split(/[,、;|]/)].map((s) => normalize(s).toLowerCase()).filter(Boolean)
+  const saved = new Set(metrics.flatMap(fieldNames))
+  const groups = common
+    .filter((m) => !fieldNames(m).some((s) => saved.has(s)))
+    .map((m) => ({ metric: m, patterns: metricRegex(m), values: new Map() }))
+  if (!groups.length) return []
+  for (const doc of documents) {
+    if (doc.kind === '参考文献') continue
+    for (const row of getlines(doc)) {
+      if (!/\d/u.test(row.text)) continue
+      for (const { metric, patterns, values } of groups)
+        for (const rx of patterns) {
+          for (const match of row.text.matchAll(rx)) {
+            const number = Number(match[1].replaceAll(',', ''))
+            if (!match[2] && metric.unit !== '名') continue
+            const v = unitValue(number, match[2] || '', metric.unit)
+            if (
+              v === null ||
+              !Number.isFinite(v) ||
+              v < 0 ||
+              (metric.unit === '名' && (!Number.isInteger(v) || !v)) ||
+              (metric.unit === '%' && v > 100)
+            )
+              continue
+            const key = Number(v.toPrecision(12))
+            if (values.has(key)) {
+              values.get(key).count++
+              continue
+            }
+            if (values.size >= 30) continue
+            const source = doc.name + ' ・ ' + row.line + '行目'
+            values.set(key, { value: key, source, quote: match[0], count: 1 })
+          }
+        }
+    }
+  }
+  return groups
+    .filter((g) => g.values.size)
+    .map((g) => ({ metric: g.metric, options: Array.from(g.values.values()) }))
+}
+export function parseReviews(text, existing = []) {
+  const parsed = Papa.parse(text.trim(), {
+    header: true,
+    skipEmptyLines: 'greedy',
+    transformHeader: (x) => x.trim(),
+  })
+  if (
+    parsed.errors.length ||
+    !parsed.data.length ||
+    parsed.data.length > 1000 ||
+    !['研究', '査読者', 'コメント', '回答', '修正箇所', '状態'].every((k) =>
+      parsed.meta.fields?.includes(k),
+    )
+  )
+    throw Error('Research OSの「査読対応」で書き出したCSVを指定してください。最大1,000件です。')
+  const key = (x) =>
+    JSON.stringify([x.project || '', x.reviewer || '', x.comment, x.response, x.location, x.done])
+  const used = new Set(existing.map(key)),
+    rows = []
+  for (const [i, r] of parsed.data.entries()) {
+    if (!r['コメント']?.trim() || !['未対応', '修正中', '確認待ち', '完了'].includes(r['状態']))
+      throw Error(i + 1 + '件目のコメントと状態を確認してください。')
+    const item = {
+      id: uid(),
+      project: r['研究'],
+      reviewer: r['査読者'],
+      comment: r['コメント'],
+      response: r['回答'],
+      location: r['修正箇所'],
+      anchor: '',
+      done: r['状態'] === '完了',
+    }
+    if (used.has(key(item))) continue
+    used.add(key(item))
+    rows.push(item)
+  }
+  if (!rows.length) throw Error('すべて登録済みです。')
+  return rows
 }

@@ -1,3 +1,4 @@
+import { useFinder } from './ui'
 import { useState as S, useEffect as E, useMemo as M, useRef as R } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
@@ -66,6 +67,8 @@ import {
   origins,
   template,
   parseMetrics,
+  parseReviews,
+  suggestMetrics,
   aggregate,
   analyze,
   translationHints,
@@ -112,6 +115,8 @@ function App() {
     [batch, J] = S(null),
     [processing, G] = S('')
   const { issues, matches } = M(() => analyze(d), [d.documents, d.metrics, d.reviews, d.resolutions])
+  const suggestions = M(() => suggestMetrics(d.documents, d.metrics), [d.documents, d.metrics])
+  const conflicts = suggestions.filter((g) => g.options.length > 1)
   const visible = issues.filter(
     (r) =>
       (status === 'all' || !!r.resolution === (status === 'done')) &&
@@ -229,6 +234,20 @@ function App() {
         i.resolution?.at,
       ]),
     ])
+  function loadMetrics(text) {
+    const rows = parseMetrics(text),
+      labels = new Set(d.metrics.map((m) => m.label))
+    for (const r of rows) {
+      if (labels.has(r.label))
+        throw Error(
+          '「' +
+            r.label +
+            '」は重複しています。CSVの指標名を変更するか、既存の基準値を編集してください。',
+        )
+      labels.add(r.label)
+    }
+    J({ kind: 'metrics', rows })
+  }
   const hints = translationHints(a, b)
   const compareInput = (label, val, change, kind) => (
     <Section title={label} className="stack compact">
@@ -255,6 +274,27 @@ function App() {
       />
     </Section>
   )
+  useFinder(() => [
+    ...d.documents.map((r) => ({ label: r.name, type: '資料', action: () => open('documents', r) })),
+    ...d.metrics.map((r) => ({
+      label: r.label,
+      type: '基準値',
+      text: r.aliases,
+      action: () => open('metrics', r),
+    })),
+    ...issues.map((r) => ({
+      label: r.title,
+      type: r.type,
+      text: r.text,
+      action: () => {
+        C(r.id)
+        F('')
+        Q('')
+        V('all')
+        go('issues')
+      },
+    })),
+  ])
   return (
     <>
       {processing && (
@@ -297,9 +337,19 @@ function App() {
                     </div>
                   ))}
                 </div>
-                {!d.metrics.length && (
+                {(!d.metrics.length || conflicts.length > 0) && (
                   <div className="notice between">
-                    <span>数値の照合には基準値と別名を登録します。</span>
+                    <span>
+                      {conflicts.length
+                        ? '異なる値を検出　' +
+                          conflicts.map((x) => x.metric.label).join('、') +
+                          '。基準にする値を確認してください。'
+                        : suggestions.length
+                          ? '資料から ' +
+                            suggestions.length +
+                            ' 指標の候補を抽出しました。基準にする値を選べます。'
+                          : '数値の照合には基準値と別名を登録します。'}
+                    </span>
                     <Btn onClick={() => go('metrics')}>基準値へ</Btn>
                   </div>
                 )}
@@ -478,10 +528,7 @@ function App() {
                 <Btn icon={Download} onClick={() => download('metrics.csv', '\uFEFF' + template)}>
                   CSV見本
                 </Btn>
-                <FileBtn
-                  accept=".csv,.tsv"
-                  onFile={async (f) => J({ kind: 'metrics', rows: parseMetrics(await textOf(f, 2)) })}
-                >
+                <FileBtn accept=".csv,.tsv" onFile={async (f) => loadMetrics(await textOf(f, 2))}>
                   基準値CSV
                 </FileBtn>
                 <FileBtn
@@ -499,84 +546,130 @@ function App() {
                 生データの集計は空欄を除外。抽出された数値列の件数、平均、標本標準偏差を確認し、登録する値を選べます。
               </small>
             </Section>
-            {d.metrics.length ? (
-              d.metrics.map((m) => (
-                <Section
-                  key={m.id}
-                  title={m.label}
-                  actions={
-                    <Btn icon={Pencil} onClick={() => open('metrics', m)}>
-                      編集
-                    </Btn>
-                  }
-                >
-                  <div className="row">
-                    <strong>
-                      {m.value}
-                      {m.unit} ± {m.tolerance}
-                      {m.unit}
-                    </strong>
-                    <Tag tone={['実測', '集計・変換'].includes(m.origin) ? 'green' : 'amber'}>
-                      {m.origin}
-                    </Tag>
-                    <small>{m.source}</small>
-                  </div>
-                  <div className="scroller">
-                    <table>
-                      <thead>
-                        <tr>
-                          <th>資料</th>
-                          <th>検出値</th>
-                          <th>照合</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {d.documents
-                          .filter((x) => x.kind !== '参考文献')
-                          .map((doc) => {
-                            const items = matches.filter((t) => t.doc === doc.id && t.metric === m.id)
-                            return (
-                              <tr key={doc.id}>
-                                <td>{doc.name}</td>
-                                <td>
-                                  {items.slice(0, 15).map((t, j) => (
-                                    <Btn
-                                      key={j}
-                                      variant="ghost small"
-                                      onClick={() => open('documents', doc, t.line)}
-                                    >
-                                      {t.actual}（{t.line}行）
-                                    </Btn>
-                                  ))}
-                                  {items.length > 15 ? 'ほか' + (items.length - 15) + '件' : ''}
-                                </td>
-                                <td>
-                                  <Tag
-                                    tone={
-                                      !items.length ? 'gray' : items.every((t) => t.ok) ? 'green' : 'red'
-                                    }
-                                  >
-                                    {!items.length
-                                      ? '未検出'
-                                      : items.every((t) => t.ok)
-                                        ? '一致'
-                                        : '要確認'}
-                                  </Tag>
-                                </td>
-                              </tr>
-                            )
-                          })}
-                      </tbody>
-                    </table>
-                  </div>
-                </Section>
-              ))
-            ) : (
-              <Blank
-                title="比較の基準を登録してください"
-                note="例えば「参加者数」「24」「名」と、英語の別名「participants」を入力します。"
-              />
+            {!!suggestions.length && (
+              <Section title="資料から見つけた基準値の候補" className="stack compact">
+                <small>
+                  同じ単位に換算し、値ごとに最初の記載箇所を表示します。条件の違いもあるので、分析元と照らし合わせて選んでください。
+                </small>
+                <div className="list">
+                  {suggestions.map(({ metric, options }) => (
+                    <article key={metric.label} className="stack compact">
+                      <div className="row">
+                        <h3>{metric.label}</h3>
+                        {options.length > 1 && <Tag tone="amber">複数の値</Tag>}
+                      </div>
+                      {options.map((o) => (
+                        <div className="between" key={o.value}>
+                          <div className="grow">
+                            <b>{o.quote}</b>
+                            <div>
+                              <small>
+                                {o.source} {o.count > 1 ? ' ほか' + (o.count - 1) + '箇所' : ''}
+                              </small>
+                            </div>
+                          </div>
+                          <Btn
+                            onClick={() =>
+                              open('metrics', {
+                                ...metric,
+                                value: o.value,
+                                source: o.source,
+                                origin: '未確認',
+                              })
+                            }
+                          >
+                            {o.value}
+                            {metric.unit} を確認
+                          </Btn>
+                        </div>
+                      ))}
+                    </article>
+                  ))}
+                </div>
+              </Section>
             )}
+            {d.metrics.length
+              ? d.metrics.map((m) => (
+                  <Section
+                    key={m.id}
+                    title={m.label}
+                    actions={
+                      <Btn icon={Pencil} onClick={() => open('metrics', m)}>
+                        編集
+                      </Btn>
+                    }
+                  >
+                    <div className="row">
+                      <strong>
+                        {m.value}
+                        {m.unit} ± {m.tolerance}
+                        {m.unit}
+                      </strong>
+                      <Tag tone={['実測', '集計・変換'].includes(m.origin) ? 'green' : 'amber'}>
+                        {m.origin}
+                      </Tag>
+                      <small>{m.source}</small>
+                    </div>
+                    <div className="scroller">
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>資料</th>
+                            <th>検出値</th>
+                            <th>照合</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {d.documents
+                            .filter((x) => x.kind !== '参考文献')
+                            .map((doc) => {
+                              const items = matches.filter((t) => t.doc === doc.id && t.metric === m.id)
+                              return (
+                                <tr key={doc.id}>
+                                  <td>{doc.name}</td>
+                                  <td>
+                                    {items.slice(0, 15).map((t, j) => (
+                                      <Btn
+                                        key={j}
+                                        variant="ghost small"
+                                        onClick={() => open('documents', doc, t.line)}
+                                      >
+                                        {t.actual}（{t.line}行）
+                                      </Btn>
+                                    ))}
+                                    {items.length > 15 ? 'ほか' + (items.length - 15) + '件' : ''}
+                                  </td>
+                                  <td>
+                                    <Tag
+                                      tone={
+                                        !items.length
+                                          ? 'gray'
+                                          : items.every((t) => t.ok)
+                                            ? 'green'
+                                            : 'red'
+                                      }
+                                    >
+                                      {!items.length
+                                        ? '未検出'
+                                        : items.every((t) => t.ok)
+                                          ? '一致'
+                                          : '要確認'}
+                                    </Tag>
+                                  </td>
+                                </tr>
+                              )
+                            })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </Section>
+                ))
+              : !suggestions.length && (
+                  <Blank
+                    title="比較の基準を登録してください"
+                    note="例えば「参加者数」「24」「名」と、英語の別名「participants」を入力します。"
+                  />
+                )}
           </div>
         </>
       )}
@@ -626,6 +719,14 @@ function App() {
       {page === 'reviews' && (
         <>
           <Heading title="査読対応" note="修正した語句が論文本文に残っているかを再チェックします。">
+            <FileBtn
+              accept=".csv,.tsv"
+              onFile={async (f) =>
+                J({ kind: 'reviews', rows: parseReviews(await textOf(f, 4), d.reviews) })
+              }
+            >
+              Research OSのCSV
+            </FileBtn>
             {add('reviews')}
           </Heading>
           <Section>
@@ -636,6 +737,9 @@ function App() {
                     <Tag tone={r.done ? 'green' : 'amber'}>{r.done ? '対応済み' : '未完了'}</Tag>
                     <Btn onClick={() => open('reviews', r)}>編集</Btn>
                   </div>
+                  {(r.project || r.reviewer) && (
+                    <small>{[r.project, r.reviewer].filter(Boolean).join('　・　')}</small>
+                  )}
                   <h3>{r.comment}</h3>
                   <p className="pre">{r.response}</p>
                   <small>
@@ -770,10 +874,23 @@ function App() {
           }}
           save="追加"
         >
+          {batch.kind === 'reviews' && (
+            <small>
+              重複する内容は除外しました。「完了」以外は未完了で追加します。異なる内容は別項目として扱います。
+            </small>
+          )}
           <ul>
             {batch.rows.map((x) => (
               <li key={x.id}>
-                {x.name || x.label}　{x.kind || String(x.value) + x.unit}
+                {batch.kind === 'reviews' ? (
+                  [x.project, x.reviewer, x.comment, x.done ? '対応済み' : '未完了']
+                    .filter(Boolean)
+                    .join('　')
+                ) : (
+                  <>
+                    {x.name || x.label}　{x.kind || String(x.value) + x.unit}
+                  </>
+                )}
               </li>
             ))}
           </ul>
