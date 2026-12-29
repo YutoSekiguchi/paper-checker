@@ -81,3 +81,28 @@ test('Research OS review transfer is idempotent and checks completion', () => {
   assert.throws(() => parseReviews(src, data))
   assert.throws(() => parseReviews(template))
 })
+
+import { folders, saveFolder, switchFolder, currentFolder } from '../src/model.js'
+test('sets isolate projects and migrate existing work unchanged', () => {
+  const one = saveFolder(demo, 'A', 'rename')
+  const two = saveFolder(one, 'B', 'blank')
+  assert.equal(analyze(two).issues.length, 0)
+  assert.equal(folders(two).length, 2)
+  assert.ok(validate(two))
+  const back = switchFolder(two, currentFolder(one).id)
+  assert.deepEqual(back.documents, demo.documents)
+  const rev = saveFolder(
+    { ...back, resolutions: [{ id: 'x', reason: 'done', at: '2026-01-01' }] },
+    'A v2',
+    'revision',
+  )
+  assert.equal(rev.resolutions.length, 0)
+  rev.documents[0].name = 'changed'
+  assert.notEqual(back.documents[0].name, 'changed')
+  assert.ok(validate(rev))
+  const remaining = switchFolder(rev, currentFolder(one).id, true)
+  assert.equal(folders(remaining).length, 2)
+  assert.throws(() => saveFolder(back, 'B', 'blank'))
+  assert.throws(() => switchFolder(two, 'unlisted'))
+  assert.ok(!validate({ ...two, folders: [{ ...two.folders[0], data: {} }] }))
+})

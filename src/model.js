@@ -3,7 +3,7 @@ import { uid } from './data.js'
 export const kinds = ['論文本文', '翻訳版', '発表資料', '補足資料', '参考文献']
 export const origins = ['実測', '集計・変換', '推定・補完', '生成・例示', '未確認']
 export const empty = { documents: [], metrics: [], reviews: [], resolutions: [] }
-export const validate = (d) =>
+const validGroup = (d) =>
   d &&
   Object.keys(empty).every(
     (k) => Array.isArray(d[k]) && d[k].every((x) => x && typeof x.id === 'string'),
@@ -31,6 +31,58 @@ export const validate = (d) =>
       ),
   ) &&
   d.resolutions.every((r) => typeof r.reason === 'string' && typeof r.at === 'string')
+export function validate(d) {
+  if (!validGroup(d)) return false
+  if (d.activeFolder === undefined && d.folders === undefined) return true
+  if (!Array.isArray(d.folders) || !d.activeFolder) return false
+  const all = [d.activeFolder, ...d.folders]
+  return (
+    all.every(
+      (x) => x && typeof x.id === 'string' && x.id && typeof x.name === 'string' && x.name.trim(),
+    ) &&
+    new Set(all.map((x) => x.id)).size === all.length &&
+    d.folders.every((g) => validGroup(g.data))
+  )
+}
+export function currentFolder(d) {
+  return d.activeFolder || { id: 'original', name: '原稿 1' }
+}
+export const folders = (d) => [
+  currentFolder(d),
+  ...(d.folders || []).map(({ id, name }) => ({ id, name })),
+]
+const group = (d) => ({
+  documents: d.documents,
+  metrics: d.metrics,
+  reviews: d.reviews,
+  resolutions: d.resolutions,
+})
+export function switchFolder(d, id, remove = false) {
+  const prior = currentFolder(d)
+  if (id === prior.id) return d
+  const next = d.folders?.find((x) => x.id === id)
+  if (!next) throw Error('原稿セットが見つかりません。')
+  const rest = d.folders.filter((x) => x !== next)
+  if (!remove) rest.unshift({ ...prior, data: group(d) })
+  return { ...group(next.data), activeFolder: { name: next.name, id: next.id }, folders: rest }
+}
+export function saveFolder(d, name, mode) {
+  if (!name?.trim()) throw Error('原稿セット名を入力してください。')
+  const prior = currentFolder(d)
+  if (folders(d).some((x) => (mode !== 'rename' || prior.id !== x.id) && x.name === name.trim()))
+    throw Error('同名の原稿セットがあります。')
+  if (mode === 'rename')
+    return { ...d, activeFolder: { ...prior, name: name.trim() }, folders: d.folders || [] }
+  return {
+    ...structuredClone(empty),
+    ...(mode === 'reference' || mode === 'revision'
+      ? { metrics: structuredClone(d.metrics), reviews: structuredClone(d.reviews) }
+      : {}),
+    ...(mode === 'revision' ? { documents: structuredClone(d.documents) } : {}),
+    activeFolder: { id: uid(), name: name.trim() },
+    folders: [{ ...prior, data: group(d) }, ...(d.folders || [])],
+  }
+}
 export const demo = {
   documents: [
     {

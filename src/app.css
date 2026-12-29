@@ -95,3 +95,41 @@
     max-height: 240px;
   }
 }
+
+.folder-row {
+  margin: 0 0 18px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--line);
+}
+.folder-row label {
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 550;
+}
+.folder-row #which-folder {
+  max-width: min(50vw, 380px);
+  font-weight: 630;
+  min-height: 34px;
+  padding: 5px 10px;
+}
+@media (max-width: 650px) {
+  .folder-row {
+    gap: 4px;
+    padding-bottom: 9px;
+    margin-bottom: 14px;
+  }
+  .folder-row #which-folder {
+    max-width: 39vw;
+  }
+  .folder-row label {
+    position: absolute;
+    left: -5000px;
+  }
+  .folder-row .btn.small {
+    padding: 6px 8px;
+    font-size: 12px;
+  }
+  .folder-row .row {
+    gap: 2px;
+  }
+}

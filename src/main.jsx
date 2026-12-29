@@ -66,6 +66,10 @@ import {
   kinds,
   origins,
   template,
+  currentFolder,
+  folders,
+  saveFolder,
+  switchFolder,
   parseMetrics,
   parseReviews,
   suggestMetrics,
@@ -83,8 +87,8 @@ const nav = [
 ]
 const guide = [
   [
-    '資料を登録',
-    'PDF、Word、PowerPoint、LaTeX、BibTeXなどをテキストにして登録します。図の見出し・レイアウトによっては読み取りが不完全です。',
+    '論文ごとに資料を登録',
+    '画面上部で原稿セットを切り替えます。PDF、Word、PowerPoint、LaTeX、BibTeXなどをテキストにして登録します。図の見出し・レイアウトによっては読み取りが不完全です。',
   ],
   [
     '基準値を追加',
@@ -102,6 +106,100 @@ const guide = [
 const privacy = '照合は端末内で行います。機械的な候補の抽出には見落としや誤検出があります。'
 const types = { documents: '資料', metrics: '基準値', reviews: '査読コメント', resolutions: '確認記録' }
 function App() {
+  const { data: d, set, notify, page, go } = useApp()
+  const [mode, show] = S('')
+  const here = currentFolder(d)
+  const move = (id, drop = false) => {
+    set(switchFolder(d, id, drop))
+    show('')
+    go('issues')
+  }
+  return (
+    <>
+      <div className="between folder-row">
+        <div className="row tight grow">
+          <label htmlFor="which-folder">原稿セット</label>
+          <select id="which-folder" value={here.id} onChange={(e) => move(e.target.value)}>
+            {folders(d).map((f) => (
+              <option key={f.id} value={f.id}>
+                {f.name}
+              </option>
+            ))}
+          </select>
+          <Btn
+            variant="ghost icon"
+            aria-label="原稿セットを編集"
+            icon={Pencil}
+            onClick={() => show('rename')}
+          />
+        </div>
+        <Btn variant="small" icon={Plus} onClick={() => show('create')}>
+          新しいセット
+        </Btn>
+      </div>
+      {mode && (
+        <Dialog
+          title={mode === 'rename' ? '原稿セットを編集' : '新しい原稿セット'}
+          close={() => show('')}
+          save={mode === 'rename' ? '保存' : '作成して開く'}
+          submit={(fd) => {
+            const updated = saveFolder(
+              d,
+              String(fd.get('folder')),
+              mode === 'rename' ? mode : fd.get('seed'),
+            )
+            set(updated)
+            show('')
+            if (mode !== 'rename') go('issues')
+            notify('原稿セットを保存しました')
+          }}
+          extra={
+            mode === 'rename' &&
+            d.folders?.length > 0 && (
+              <Btn
+                variant="ghost warning"
+                icon={Trash2}
+                onClick={() => {
+                  if (confirm('「' + here.name + '」の資料・基準値・査読と確認記録を削除しますか？'))
+                    move(d.folders[0].id, true)
+                }}
+              >
+                削除
+              </Btn>
+            )
+          }
+        >
+          <Field label="原稿セット名" hint="このセットの資料、基準値、査読コメントだけを照合します。">
+            <input
+              name="folder"
+              required
+              maxLength={100}
+              defaultValue={mode === 'rename' ? here.name : ''}
+              placeholder="例　手書き入力の論文 ・ 修正第2稿"
+            />
+          </Field>
+          {mode !== 'rename' && (
+            <>
+              <Field label="引き継ぐ内容">
+                <select name="seed">
+                  <option value="blank">空の状態で始める</option>
+                  <option value="reference">基準値と査読対応をコピー</option>
+                  <option value="revision">資料・基準値・査読対応をコピー</option>
+                </select>
+              </Field>
+              <small>
+                コピー元は「{here.name}
+                」です。チェック候補の確認記録は引き継ぎません。元の資料と記録は残ります。
+              </small>
+            </>
+          )}
+        </Dialog>
+      )}
+      <Inspection key={here.id} />
+    </>
+  )
+}
+function Inspection() {
   const { data: d, set, notify, page, go } = useApp(),
     [modal, A] = S(null),
     [id, C] = S(''),
@@ -127,8 +225,8 @@ function App() {
     source = d.documents.find((v) => v.id === curr?.doc)
   const modalDoc = R(null)
   const { k, x, line } = modal || {}
-  function open(k, x = {}, line = 0) {
-    A({ k, x, line })
+  function open(k, x = {}, line = 0, prior = null) {
+    A({ k, x, line, prior })
   }
   E(() => {
     if (line && modalDoc.current) {
@@ -167,6 +265,12 @@ function App() {
     if (k === 'documents') {
       required(obj.name)
       required(obj.text)
+      if (modal.prior) {
+        if (fd.get('replace') === 'replace') obj.id = modal.prior.id
+        else if (obj.name === modal.prior.name)
+          throw Error('別の資料として追加するには資料名を変更してください。')
+        delete obj.replace
+      }
       if (obj.text.length > 400000) throw Error('40万文字以内に分けてください。')
     }
     if (k === 'reviews') {
@@ -193,17 +297,22 @@ function App() {
           id: uid(),
           text,
           name: f.name,
-          kind: /\.bib$/i.test(f.name)
-            ? '参考文献'
-            : /\.pptx$|slide|発表/i.test(f.name)
-              ? '発表資料'
-              : /訳|english|_en\b/i.test(f.name)
-                ? '翻訳版'
-                : '論文本文',
+          kind:
+            /\.bib$/i.test(f.name) || /^\s*@[a-z]+\s*[{(]\s*[^\s,]+,/iu.test(text)
+              ? '参考文献'
+              : /\.pptx$|slide|発表/i.test(f.name)
+                ? '発表資料'
+                : /訳|english|_en\b/i.test(f.name)
+                  ? '翻訳版'
+                  : '論文本文',
         })
       }
-      if (rows.length === 1) open('documents', rows[0])
-      else J({ kind: 'documents', rows })
+      if (rows.length === 1) {
+        const candidates = d.documents.filter((doc) => doc.name === rows[0].name)
+        if (candidates.length === 1)
+          open('documents', { ...rows[0], kind: candidates[0].kind }, 0, candidates[0])
+        else open('documents', rows[0])
+      } else J({ kind: 'documents', rows })
     } finally {
       G('')
     }
@@ -756,7 +865,10 @@ function App() {
         <Dialog
           wide={k === 'documents'}
           title={
-            types[k] + (k === 'resolutions' ? '' : d[k].some((r) => r.id === x.id) ? 'を編集' : 'を追加')
+            modal.prior
+              ? '資料の更新を確認'
+              : types[k] +
+                (k === 'resolutions' ? '' : d[k].some((r) => r.id === x.id) ? 'を編集' : 'を追加')
           }
           close={() => A(null)}
           submit={submit}
@@ -771,6 +883,21 @@ function App() {
         >
           {k === 'documents' && (
             <>
+              {modal.prior && (
+                <div className="notice stack compact">
+                  <b>同名の資料があります</b>
+                  <p>
+                    前回 {modal.prior.text.length.toLocaleString()} 字　→　今回{' '}
+                    {x.text.length.toLocaleString()} 字
+                  </p>
+                  <Field label="登録方法">
+                    <select name="replace" defaultValue="replace">
+                      <option value="replace">既存の資料を新しい内容に更新</option>
+                      <option value="add">資料名を変えて別の資料として追加</option>
+                    </select>
+                  </Field>
+                </div>
+              )}
               <div className="grid2">
                 <Field label="資料名">
                   <input name="name" required defaultValue={x.name} />
