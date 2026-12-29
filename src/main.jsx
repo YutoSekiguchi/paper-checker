@@ -1,13 +1,10 @@
-import { useFinder } from './ui'
-import { useState as S, useEffect as E, useMemo as M, useRef as R } from 'react'
-import { createRoot } from 'react-dom/client'
 import {
+  useFinder,
   Boundary,
   Workspace,
   Dialog,
   Btn,
   Tag,
-  Link,
   Heading,
   Field,
   Section,
@@ -15,29 +12,14 @@ import {
   Switches,
   SearchBox,
   FileBtn,
-  Meter,
-  useKeys,
   useApp,
   form,
   required,
 } from './ui'
-import {
-  uid,
-  localDay,
-  dateText,
-  daysLeft,
-  countdown,
-  clock,
-  safeURL,
-  download,
-  csv,
-  textOf,
-  replaceBy,
-  clamp,
-  repoLink,
-} from './data'
+import { useState, useEffect, useMemo, useRef } from 'react'
+import { createRoot } from 'react-dom/client'
+import { uid, localDay, download, csv, textOf, replaceBy } from './data'
 import './app.css'
-
 import {
   ScanSearch,
   Files,
@@ -50,11 +32,7 @@ import {
   Check,
   CheckCircle2,
   AlertTriangle,
-  BookOpen,
-  FileText,
-  ArrowRight,
   FileUp,
-  Search,
   Globe2,
   RotateCcw,
   FlaskConical,
@@ -104,14 +82,19 @@ const guide = [
   ],
 ]
 const privacy = '照合は端末内で行います。機械的な候補の抽出には見落としや誤検出があります。'
-const types = { documents: '資料', metrics: '基準値', reviews: '査読コメント', resolutions: '確認記録' }
+const types = {
+  documents: '資料',
+  metrics: '基準値',
+  reviews: '査読コメント',
+  resolutions: '確認記録',
+}
 function App() {
-  const { data: d, set, notify, page, go } = useApp()
-  const [mode, show] = S('')
+  const { data: d, set, notify, go } = useApp()
+  const [mode, setMode] = useState('')
   const here = currentFolder(d)
   const move = (id, drop = false) => {
     set(switchFolder(d, id, drop))
-    show('')
+    setMode('')
     go('issues')
   }
   return (
@@ -130,17 +113,17 @@ function App() {
             variant="ghost icon"
             aria-label="原稿セットを編集"
             icon={Pencil}
-            onClick={() => show('rename')}
+            onClick={() => setMode('rename')}
           />
         </div>
-        <Btn variant="small" icon={Plus} onClick={() => show('create')}>
+        <Btn variant="small" icon={Plus} onClick={() => setMode('create')}>
           新しいセット
         </Btn>
       </div>
       {mode && (
         <Dialog
           title={mode === 'rename' ? '原稿セットを編集' : '新しい原稿セット'}
-          close={() => show('')}
+          close={() => setMode('')}
           save={mode === 'rename' ? '保存' : '作成して開く'}
           submit={(fd) => {
             const updated = saveFolder(
@@ -149,7 +132,7 @@ function App() {
               mode === 'rename' ? mode : fd.get('seed'),
             )
             set(updated)
-            show('')
+            setMode('')
             if (mode !== 'rename') go('issues')
             notify('原稿セットを保存しました')
           }}
@@ -201,19 +184,19 @@ function App() {
 }
 function Inspection() {
   const { data: d, set, notify, page, go } = useApp(),
-    [modal, A] = S(null),
-    [id, C] = S(''),
-    [status, V] = S('open'),
-    [type, F] = S(''),
-    [q, Q] = S(''),
-    [stats, Y] = S(null),
-    [target, T] = S(null),
-    [a, L] = S(''),
-    [b, Rt] = S(''),
-    [batch, J] = S(null),
-    [processing, G] = S('')
-  const { issues, matches } = M(() => analyze(d), [d.documents, d.metrics, d.reviews, d.resolutions])
-  const suggestions = M(() => suggestMetrics(d.documents, d.metrics), [d.documents, d.metrics])
+    [modal, setModal] = useState(null),
+    [id, setId] = useState(''),
+    [status, setStatus] = useState('open'),
+    [type, setType] = useState(''),
+    [q, setQ] = useState(''),
+    [stats, setStats] = useState(null),
+    [target, setTarget] = useState(null),
+    [a, setA] = useState(''),
+    [b, setB] = useState(''),
+    [batch, setBatch] = useState(null),
+    [processing, setProcessing] = useState('')
+  const { issues, matches } = useMemo(() => analyze(d), [d])
+  const suggestions = useMemo(() => suggestMetrics(d.documents, d.metrics), [d.documents, d.metrics])
   const conflicts = suggestions.filter((g) => g.options.length > 1)
   const visible = issues.filter(
     (r) =>
@@ -223,12 +206,17 @@ function Inspection() {
   )
   const curr = visible.find((x) => x.id === id) || visible[0],
     source = d.documents.find((v) => v.id === curr?.doc)
-  const modalDoc = R(null)
+  const modalDoc = useRef(null)
   const { k, x, line } = modal || {}
   function open(k, x = {}, line = 0, prior = null) {
-    A({ k, x, line, prior })
+    setModal({
+      k,
+      x,
+      line,
+      prior,
+    })
   }
-  E(() => {
+  useEffect(() => {
     if (line && modalDoc.current) {
       const t = modalDoc.current,
         from = t.value
@@ -243,16 +231,27 @@ function Inspection() {
       t.scrollTop = (line - 2) * parseFloat(getComputedStyle(t).lineHeight)
     }
   }, [line])
-  const many = (key, rows) => set({ ...d, [key]: [...rows, ...d[key]] })
+  const many = (key, rows) =>
+    set({
+      ...d,
+      [key]: [...rows, ...d[key]],
+    })
   function remove() {
     if (confirm('この項目を削除しますか？')) {
-      set({ ...d, [k]: d[k].filter((r) => r.id !== x.id) })
-      A(null)
+      set({
+        ...d,
+        [k]: d[k].filter((r) => r.id !== x.id),
+      })
+      setModal(null)
       notify('削除しました')
     }
   }
   function submit(fd) {
-    const obj = { ...x, ...form(fd), id: x.id || uid() }
+    const obj = {
+      ...x,
+      ...form(fd),
+      id: x.id || uid(),
+    }
     if (k === 'metrics') {
       required(obj.label)
       obj.value = Number(obj.value)
@@ -281,8 +280,11 @@ function Inspection() {
       required(obj.reason)
       obj.at = localDay()
     }
-    set({ ...d, [k]: replaceBy(d[k], obj) })
-    A(null)
+    set({
+      ...d,
+      [k]: replaceBy(d[k], obj),
+    })
+    setModal(null)
     notify(k === 'resolutions' ? '確認を記録しました' : '保存して再チェックしました')
   }
   async function loadDocs(fs) {
@@ -290,8 +292,8 @@ function Inspection() {
     const rows = []
     try {
       for (const f of fs) {
-        G(f.name)
-        const text = await readDocument(f, (i, n) => G(f.name + ' ' + i + ' / ' + n))
+        setProcessing(f.name)
+        const text = await readDocument(f, (i, n) => setProcessing(f.name + ' ' + i + ' / ' + n))
         if (text.length > 400000) throw Error(f.name + ' は40万文字以内に分けてください。')
         rows.push({
           id: uid(),
@@ -310,11 +312,23 @@ function Inspection() {
       if (rows.length === 1) {
         const candidates = d.documents.filter((doc) => doc.name === rows[0].name)
         if (candidates.length === 1)
-          open('documents', { ...rows[0], kind: candidates[0].kind }, 0, candidates[0])
+          open(
+            'documents',
+            {
+              ...rows[0],
+              kind: candidates[0].kind,
+            },
+            0,
+            candidates[0],
+          )
         else open('documents', rows[0])
-      } else J({ kind: 'documents', rows })
+      } else
+        setBatch({
+          kind: 'documents',
+          rows,
+        })
     } finally {
-      G('')
+      setProcessing('')
     }
   }
   const input = (
@@ -355,7 +369,10 @@ function Inspection() {
         )
       labels.add(r.label)
     }
-    J({ kind: 'metrics', rows })
+    setBatch({
+      kind: 'metrics',
+      rows,
+    })
   }
   const hints = translationHints(a, b)
   const compareInput = (label, val, change, kind) => (
@@ -384,7 +401,11 @@ function Inspection() {
     </Section>
   )
   useFinder(() => [
-    ...d.documents.map((r) => ({ label: r.name, type: '資料', action: () => open('documents', r) })),
+    ...d.documents.map((r) => ({
+      label: r.name,
+      type: '資料',
+      action: () => open('documents', r),
+    })),
     ...d.metrics.map((r) => ({
       label: r.label,
       type: '基準値',
@@ -396,10 +417,10 @@ function Inspection() {
       type: r.type,
       text: r.text,
       action: () => {
-        C(r.id)
-        F('')
-        Q('')
-        V('all')
+        setId(r.id)
+        setType('')
+        setQ('')
+        setStatus('all')
         go('issues')
       },
     })),
@@ -464,8 +485,12 @@ function Inspection() {
                 )}
                 <div className="between">
                   <div className="row grow">
-                    <SearchBox value={q} set={Q} placeholder="指摘・原文を検索" />
-                    <select value={type} aria-label="種類を絞り込み" onChange={(e) => F(e.target.value)}>
+                    <SearchBox value={q} set={setQ} placeholder="指摘・原文を検索" />
+                    <select
+                      value={type}
+                      aria-label="種類を絞り込み"
+                      onChange={(e) => setType(e.target.value)}
+                    >
                       <option value="">全種類</option>
                       {['数値', '参照', '引用', '統計', 'データ由来', '査読', '下書き'].map((v) => (
                         <option key={v}>{v}</option>
@@ -474,7 +499,7 @@ function Inspection() {
                   </div>
                   <Switches
                     value={status}
-                    set={V}
+                    set={setStatus}
                     items={[
                       ['open', '未確認'],
                       ['done', '確認済み'],
@@ -490,7 +515,7 @@ function Inspection() {
                           className="issue-row"
                           key={r.id}
                           aria-pressed={curr.id === r.id}
-                          onClick={() => C(r.id)}
+                          onClick={() => setId(r.id)}
                         >
                           {r.resolution ? (
                             <CheckCircle2 size={19} className="green" />
@@ -547,7 +572,10 @@ function Inspection() {
                           <Btn
                             icon={RotateCcw}
                             onClick={() =>
-                              set({ ...d, resolutions: d.resolutions.filter((v) => v.id !== curr.id) })
+                              set({
+                                ...d,
+                                resolutions: d.resolutions.filter((v) => v.id !== curr.id),
+                              })
                             }
                           >
                             未確認に戻す
@@ -556,7 +584,11 @@ function Inspection() {
                           <Btn
                             variant="primary"
                             icon={Check}
-                            onClick={() => open('resolutions', { id: curr.id })}
+                            onClick={() =>
+                              open('resolutions', {
+                                id: curr.id,
+                              })
+                            }
                           >
                             確認を記録
                           </Btn>
@@ -644,8 +676,8 @@ function Inspection() {
                   icon={FlaskConical}
                   accept=".csv,.tsv"
                   onFile={async (f) => {
-                    Y(aggregate(await textOf(f, 8)))
-                    T(f.name)
+                    setStats(aggregate(await textOf(f, 8)))
+                    setTarget(f.name)
                   }}
                 >
                   生データCSVを集計
@@ -719,7 +751,12 @@ function Inspection() {
                       </Tag>
                       <small>{m.source}</small>
                     </div>
-                    <div className="scroller">
+                    <div
+                      className="scroller"
+                      tabIndex={0}
+                      role="region"
+                      aria-label={m.label + 'の照合結果'}
+                    >
                       <table>
                         <thead>
                           <tr>
@@ -790,8 +827,8 @@ function Inspection() {
           >
             <Btn
               onClick={() => {
-                L('')
-                Rt('')
+                setA('')
+                setB('')
               }}
             >
               入力をクリア
@@ -799,8 +836,8 @@ function Inspection() {
           </Heading>
           <div className="stack">
             <div className="grid2">
-              {compareInput('日本語', a, L, '論文本文')}
-              {compareInput('英語', b, Rt, '翻訳版')}
+              {compareInput('日本語', a, setA, '論文本文')}
+              {compareInput('英語', b, setB, '翻訳版')}
             </div>
             <Section title="確認の手がかり">
               {!a.trim() || !b.trim() ? (
@@ -831,7 +868,10 @@ function Inspection() {
             <FileBtn
               accept=".csv,.tsv"
               onFile={async (f) =>
-                J({ kind: 'reviews', rows: parseReviews(await textOf(f, 4), d.reviews) })
+                setBatch({
+                  kind: 'reviews',
+                  rows: parseReviews(await textOf(f, 4), d.reviews),
+                })
               }
             >
               Research OSのCSV
@@ -870,7 +910,7 @@ function Inspection() {
               : types[k] +
                 (k === 'resolutions' ? '' : d[k].some((r) => r.id === x.id) ? 'を編集' : 'を追加')
           }
-          close={() => A(null)}
+          close={() => setModal(null)}
           submit={submit}
           extra={
             k !== 'resolutions' &&
@@ -993,10 +1033,10 @@ function Inspection() {
       {batch && (
         <Dialog
           title={batch.rows.length + '件を取り込む'}
-          close={() => J(null)}
+          close={() => setBatch(null)}
           submit={() => {
             many(batch.kind, batch.rows)
-            J(null)
+            setBatch(null)
             notify('取り込みました')
           }}
           save="追加"
@@ -1024,7 +1064,7 @@ function Inspection() {
         </Dialog>
       )}
       {stats && (
-        <Dialog title="登録したい集計値を選択" close={() => Y(null)}>
+        <Dialog title="登録したい集計値を選択" close={() => setStats(null)}>
           <p className="muted">{target}　空欄を除いた数値列のみ</p>
           {stats.map((r) => (
             <div className="stack compact" key={r.key}>
@@ -1040,7 +1080,7 @@ function Inspection() {
                     <Btn
                       key={key}
                       onClick={() => {
-                        Y(null)
+                        setStats(null)
                         open('metrics', {
                           label: r.key + 'の' + key,
                           source: target + ' / ' + r.key + ' / ' + key,
@@ -1062,6 +1102,16 @@ function Inspection() {
 }
 createRoot(document.getElementById('root')).render(
   <Boundary>
-    <Workspace {...{ App, demo, empty, validate, nav, guide, privacy }} />
+    <Workspace
+      {...{
+        App,
+        demo,
+        empty,
+        validate,
+        nav,
+        guide,
+        privacy,
+      }}
+    />
   </Boundary>,
 )
