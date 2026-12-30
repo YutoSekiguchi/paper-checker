@@ -179,9 +179,9 @@ function metricRegex(m) {
         val +
         '\\s*' +
         unit,
-      'giu',
+      'dgiu',
     ),
-    new RegExp('(?<![\\d.])' + val + '\\s*(名|人|%|ms|s|秒)?\\s*(?:の)?\\s*' + text, 'giu'),
+    new RegExp('(?<![\\d.])' + val + '\\s*(名|人|%|ms|s|秒)?\\s*(?:の)?\\s*' + text, 'dgiu'),
   ]
 }
 export const template = Papa.unparse([
@@ -233,6 +233,14 @@ function getlines(doc) {
   })
 }
 const stopwords = /^(Fig(?:ure)?\.?|Table|図|表)\s*(\d+)\s*[:.．：　\- ]/iu
+// Difference is always manuscript minus reference, after conversion to the reference unit.
+function metricDifference(value, unit, metric) {
+  if (value === null || !Number.isFinite(value) || Boolean(unit) !== Boolean(metric.unit)) return null
+  const delta = Number((value - metric.value).toPrecision(12))
+  if (!Number.isFinite(delta)) return null
+  const suffix = ['%', 'パーセント'].includes(metric.unit) ? 'ポイント' : metric.unit
+  return (delta > 0 ? '+' : '') + delta + suffix
+}
 export function analyze(d) {
   const issues = [],
     matches = [],
@@ -240,11 +248,11 @@ export function analyze(d) {
     refs = new Set(),
     metrics = d.metrics.map((m) => [m, metricRegex(m)])
   const found = new Set()
-  function add(row, level, type, title, detail, other = '') {
+  function add(row, level, type, title, detail, other = '', evidence = {}) {
     const id = JSON.stringify([row.doc, row.line, type, title, row.text.slice(0, 180), detail, other])
     if (found.has(id)) return
     found.add(id)
-    issues.push({ ...row, id, type, level, title, detail, other })
+    issues.push({ ...row, id, type, level, title, detail, other, ...evidence })
   }
   for (const doc of d.documents) {
     const list = getlines(doc)
@@ -272,7 +280,8 @@ export function analyze(d) {
       if (/(?:TODO|FIXME|XXX+|未記入|要修正|要確認|仮置き|[?？]{2,}|#REF!|NaN|undefined)/i.test(t))
         add(row, '確認', '下書き', '仮の表記が残っています', '確認後、提出版から取り除いてください。')
       for (const m of t.matchAll(/\bp\s*([=<>≤≥])\s*(-?(?:\d+(?:\.\d+)?|\.\d+))/gi)) {
-        const p = Number(m[2])
+        const p = Number(m[2]),
+          location = { span: [m.index, m.index + m[0].length] }
         if (p < 0 || p > 1)
           add(
             row,
@@ -280,6 +289,8 @@ export function analyze(d) {
             '統計',
             'p値が範囲外です',
             '0から1までの値か、転記元を確認してください。',
+            '',
+            location,
           )
         else if (p === 0 && m[1] === '=')
           add(row, '確認', '統計', 'p値が0と記載されています', '元の桁数と丸め処理を確認してください。')
@@ -297,6 +308,8 @@ export function analyze(d) {
             'p = ' +
               p +
               '。有意水準を仮に .05 とした場合の候補です。事前の基準と文脈を確認してください。',
+            '',
+            location,
           )
       }
       for (const m of t.matchAll(/(?:\b(Fig(?:ure)?\.?|Table)|(図|表))\s*(\d+)/giu)) {
@@ -308,10 +321,15 @@ export function analyze(d) {
             '参照',
             key + ' の見出しが未検出',
             '同じ資料内に見出しが見つかりません。図の中の文字や別ファイルも確認してください。',
+            '',
+            { span: [m.index, m.index + m[0].length] },
           )
       }
       for (const m of t.matchAll(/\\(?:auto|eq|c|C)?ref\{([^}]+)}/g))
-        if (!labels.has(m[1])) add(row, '確認', '参照', '参照ラベルが未検出', m[1])
+        if (!labels.has(m[1]))
+          add(row, '確認', '参照', '参照ラベルが未検出', m[1], '', {
+            span: [m.index, m.index + m[0].length],
+          })
       for (const m of t.matchAll(/\\(?:cite\w*|parencite|textcite)\*?(?:\[[^\]]*\]){0,2}\{([^}]+)}/g))
         for (const key of m[1].split(',').map((s) => s.trim()))
           if (!refs.has(key))
@@ -321,6 +339,8 @@ export function analyze(d) {
               '引用',
               '引用キーが未検出',
               key + ' のBibTeXまたはbibitemを確認してください。',
+              '',
+              { span: [m.index, m.index + m[0].length] },
             )
       for (const [metric, patterns] of metrics) {
         const local = new Set()
@@ -346,6 +366,16 @@ export function analyze(d) {
               metric.tolerance +
               metric.unit +
               '）'
+            const evidence = {
+              span: [m.indices[1][0], m.indices[2]?.[1] ?? m.indices[1][1]],
+              comparison: {
+                metric: metric.id,
+                actual,
+                expected,
+                tolerance: '±' + metric.tolerance + metric.unit,
+                delta: metricDifference(converted, u, metric),
+              },
+            }
             if (!ok)
               add(
                 row,
@@ -354,6 +384,7 @@ export function analyze(d) {
                 metric.label + ' の' + (converted === null ? '単位' : '値') + 'を照合',
                 detail,
                 metric.source,
+                evidence,
               )
             if (['推定・補完', '生成・例示', '未確認'].includes(metric.origin))
               add(
@@ -363,6 +394,7 @@ export function analyze(d) {
                 metric.label + ' は「' + metric.origin + '」',
                 '実測との区別、説明と使用範囲を確認してください。',
                 metric.source,
+                { span: evidence.span },
               )
           }
       }
@@ -421,12 +453,33 @@ export function aggregate(text) {
 export function translationHints(a, b) {
   const result = []
   if (!a.trim() || !b.trim()) return result
-  const nums = (s) => new Set(normalize(s).match(/(?<![\d.])(?:\d*\.)?\d+%?/gu) || [])
+  const nums = (s) => {
+    const found = new Set()
+    const re =
+      /(?<![\d.])[-+]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?(?:\s*%)?/gu
+    for (const [raw] of normalize(s).matchAll(re)) {
+      const cleaned = raw
+        .replace(/[,\s]/g, '')
+        .replace(/^\+/, '')
+        .replace(/^(-?)\./, (_, sign) => sign + '0.')
+      found.add(cleaned)
+    }
+    return found
+  }
   const x = nums(a),
     y = nums(b)
-  const missing = (from, to) => [...from].filter((n) => !to.has(n))
-  if (missing(x, y).length) result.push('左だけにある数値　' + missing(x, y).join('、'))
-  if (missing(y, x).length) result.push('右だけにある数値　' + missing(y, x).join('、'))
+  const reportMissing = (from, to, label) => {
+    const missing = [...from].filter((n) => !to.has(n))
+    if (missing.length)
+      result.push(
+        label +
+          'だけにある数値　' +
+          missing.slice(0, 20).join('、') +
+          (missing.length > 20 ? ' ほか' + (missing.length - 20) + '件' : ''),
+      )
+  }
+  reportMissing(x, y, '日本語')
+  reportMissing(y, x, '英語')
   for (const [name, rx] of [
     [
       '否定',
@@ -437,7 +490,7 @@ export function translationHints(a, b) {
     ['不確実性', /可能性|示唆|かもしれ|\b(may|might|could|suggest\w*)\b/i],
   ])
     if (rx.test(a) !== rx.test(b))
-      result.push(name + 'を表す語が' + (rx.test(a) ? '左' : '右') + 'だけにあります。')
+      result.push(name + 'を表す語が' + (rx.test(a) ? '日本語' : '英語') + 'だけにあります。')
   return result
 }
 

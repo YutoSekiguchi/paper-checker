@@ -1,5 +1,7 @@
 import {
+  Shortcuts,
   useFinder,
+  useEditing,
   Boundary,
   Workspace,
   Dialog,
@@ -22,6 +24,13 @@ import { uid, localDay, download, csv, textOf, replaceBy } from './data'
 import './app.css'
 import {
   ScanSearch,
+  FolderOpen,
+  ChevronLeft,
+  ChevronRight,
+  ArrowRight,
+  ListChecks,
+  FileText,
+  ListFilter,
   Files,
   Database,
   MessageSquare,
@@ -88,11 +97,92 @@ const types = {
   reviews: '査読コメント',
   resolutions: '確認記録',
 }
+function Evidence({ item }) {
+  const box = useRef(null)
+  useEffect(() => {
+    if (!box.current) return
+    const hit = box.current.querySelector('mark')
+    box.current.scrollTop = hit ? Math.max(0, hit.offsetTop - box.current.clientHeight / 3) : 0
+  }, [item.id])
+  const { text, span } = item
+  return (
+    <div className="evidence" ref={box} tabIndex={0} role="region" aria-label="該当する記述">
+      {span ? (
+        <>
+          {text.slice(0, span[0])}
+          <mark>{text.slice(...span)}</mark>
+          {text.slice(span[1])}
+        </>
+      ) : (
+        text || '記載なし'
+      )}
+    </div>
+  )
+}
+function Values({ values, edit }) {
+  return (
+    <div className="value-check">
+      <div className="values">
+        <div>
+          <small>原稿の記載</small>
+          <b>{values.actual}</b>
+        </div>
+        <ArrowRight size={18} aria-hidden />
+        <button onClick={edit} title="基準値を編集">
+          <small>
+            基準値 <Pencil size={13} />
+          </small>
+          <b>{values.expected}</b>
+        </button>
+      </div>
+      <div className="between delta-line">
+        {values.delta === null ? (
+          <strong>単位を確認してください</strong>
+        ) : (
+          <span>
+            記載 − 基準　<strong>{values.delta}</strong>
+          </span>
+        )}
+        <span>許容差 {values.tolerance}</span>
+      </div>
+    </div>
+  )
+}
+function MatchGraphic({ good, all }) {
+  return (
+    <svg className="match-graphic" viewBox="0 0 54 54" width={52} height={52} fill="none" aria-hidden>
+      <circle cx="27" cy="27" r="22" stroke="currentColor" strokeOpacity=".16" strokeWidth="5" />
+      <circle
+        cx="27"
+        cy="27"
+        r="22"
+        transform="rotate(-90 27 27)"
+        pathLength="100"
+        stroke="currentColor"
+        strokeLinecap="round"
+        strokeDasharray={(all ? (100 * good) / all : 0) + ' 100'}
+        strokeWidth="5"
+      />
+      <path
+        d="m19 27 5 5 10-11"
+        stroke="currentColor"
+        strokeWidth="3"
+        strokeLinejoin="round"
+        strokeLinecap="round"
+      />
+    </svg>
+  )
+}
 function App() {
   const { data: d, set, notify, go } = useApp()
   const [mode, setMode] = useState('')
   const here = currentFolder(d)
+  const hasDraft = useRef(false)
+  const leaveComparison = () =>
+    !hasDraft.current ||
+    confirm('日英比較に手入力した内容があります。破棄して別の原稿セットを開きますか？')
   const move = (id, drop = false) => {
+    if (!leaveComparison()) return
     set(switchFolder(d, id, drop))
     setMode('')
     go('issues')
@@ -101,7 +191,9 @@ function App() {
     <>
       <div className="between folder-row">
         <div className="row tight grow">
-          <label htmlFor="which-folder">原稿セット</label>
+          <label htmlFor="which-folder">
+            <FolderOpen size={18} /> <span>原稿セット</span>
+          </label>
           <select id="which-folder" value={here.id} onChange={(e) => move(e.target.value)}>
             {folders(d).map((f) => (
               <option key={f.id} value={f.id}>
@@ -126,6 +218,7 @@ function App() {
           close={() => setMode('')}
           save={mode === 'rename' ? '保存' : '作成して開く'}
           submit={(fd) => {
+            if (mode !== 'rename' && !leaveComparison()) return
             const updated = saveFolder(
               d,
               String(fd.get('folder')),
@@ -178,11 +271,11 @@ function App() {
           )}
         </Dialog>
       )}
-      <Inspection key={here.id} />
+      <Inspection key={here.id} hasDraft={hasDraft} />
     </>
   )
 }
-function Inspection() {
+function Inspection({ hasDraft }) {
   const { data: d, set, notify, page, go } = useApp(),
     [modal, setModal] = useState(null),
     [id, setId] = useState(''),
@@ -206,6 +299,41 @@ function Inspection() {
   )
   const curr = visible.find((x) => x.id === id) || visible[0],
     source = d.documents.find((v) => v.id === curr?.doc)
+  const position = visible.indexOf(curr)
+  const good = matches.filter((x) => x.ok).length
+  const openCount = issues.filter((x) => !x.resolution).length
+  const allOpen = () => {
+    setQ('')
+    setStatus('open')
+    setType('')
+    setId('')
+    requestAnimationFrame(() =>
+      document.querySelector('.check-filters')?.scrollIntoView({ block: 'start' }),
+    )
+  }
+  const inspect = (r, fromList = false) => {
+    if (!r) return
+    setId(r.id)
+    requestAnimationFrame(() => {
+      const item = document.querySelector('.issue-row[aria-pressed=true]')
+      const box = document.querySelector('.inspection-pane')
+      if (item && !fromList) {
+        const pane = item.closest('.check-left')
+        if (pane) {
+          const rect = item.getBoundingClientRect(),
+            viewport = pane.getBoundingClientRect()
+          if (rect.top < viewport.top || rect.bottom > viewport.bottom)
+            pane.scrollTop += rect.top - viewport.top - pane.clientHeight * 0.2
+        }
+      }
+      if (box) {
+        const small = matchMedia('(max-width: 980px)').matches
+        if (small || box.getBoundingClientRect().top > innerHeight * 0.48)
+          box.scrollIntoView({ block: 'start' })
+        if (small || fromList) box.querySelector('.inspect-status')?.focus({ preventScroll: true })
+      }
+    })
+  }
   const modalDoc = useRef(null)
   const { k, x, line } = modal || {}
   function open(k, x = {}, line = 0, prior = null) {
@@ -374,27 +502,62 @@ function Inspection() {
       rows,
     })
   }
-  const hints = translationHints(a, b)
+  const hints = useMemo(() => translationHints(a, b), [a, b])
+  const originals = d.documents.filter((doc) => doc.kind === '論文本文' && doc.text.trim())
+  const translations = d.documents.filter((doc) => doc.kind === '翻訳版' && doc.text.trim())
+  const pair = originals.length === 1 && translations.length === 1
+  const docFor = (value) => (value ? d.documents.find((doc) => doc.text === value) : null)
+  const isDraft = (value) => !!value.trim() && !docFor(value)
+  const dirty = isDraft(a) || isDraft(b)
+  useEditing(dirty, '日英比較に手入力した内容があります。')
+  useEffect(() => {
+    hasDraft.current = dirty
+    return () => {
+      hasDraft.current = false
+    }
+  }, [dirty, hasDraft])
+  function revealComparison() {
+    requestAnimationFrame(() => {
+      const region = document.getElementById('translation-result')
+      if (region && region.getBoundingClientRect().bottom > innerHeight - 95)
+        region.scrollIntoView({ block: 'nearest' })
+    })
+  }
   const compareInput = (label, val, change, kind) => (
-    <Section title={label} className="stack compact">
+    <Section
+      title={label}
+      className="stack compact lang-card"
+      actions={<small>{val.length.toLocaleString('ja-JP')}文字</small>}
+    >
       <select
-        value=""
+        value={docFor(val)?.id || ''}
         aria-label={label + 'の資料'}
-        onChange={(e) => change(d.documents.find((x) => x.id === e.target.value)?.text || '')}
+        onChange={(e) => {
+          if (isDraft(val) && !confirm(label + 'に手入力した内容を登録資料で置き換えますか？')) return
+          const doc = d.documents.find((x) => x.id === e.target.value)
+          if (doc) change(doc.text)
+        }}
       >
-        <option value="">登録資料から本文を反映</option>
+        <option value="" disabled>
+          {isDraft(val) ? '手入力・編集中' : '登録資料から本文を反映'}
+        </option>
         {[...d.documents]
           .sort((x, y) => Number(y.kind === kind) - Number(x.kind === kind))
           .map((x) => (
             <option key={x.id} value={x.id}>
-              {x.name}
+              {x.name} ・ {x.kind}
             </option>
           ))}
       </select>
       <textarea
         aria-label={label}
-        rows={10}
-        placeholder="同じ内容の段落を貼り付けてください"
+        lang={label === '日本語' ? 'ja' : 'en'}
+        rows={8}
+        placeholder={
+          label === '日本語'
+            ? '日本語の段落を貼り付けてください'
+            : '対応する英語の段落を貼り付けてください'
+        }
         value={val}
         onChange={(e) => change(e.target.value)}
       />
@@ -422,11 +585,20 @@ function Inspection() {
         setQ('')
         setStatus('all')
         go('issues')
+        inspect(r)
       },
     })),
   ])
   return (
     <>
+      <Shortcuts
+        title="登録資料"
+        icon={Files}
+        items={d.documents
+          .slice(0, 4)
+          .map((x) => ({ label: x.name, action: () => open('documents', x) }))}
+        more={() => go('documents')}
+      />
       {processing && (
         <div className="notice" role="status">
           {processing}　読み込み中
@@ -447,6 +619,7 @@ function Inspection() {
             {!d.documents.length ? (
               <Section>
                 <Blank
+                  welcome
                   title="論文やスライドを追加しましょう"
                   note="資料を登録後、比較したい基準値を入力します。"
                 >
@@ -456,16 +629,61 @@ function Inspection() {
             ) : (
               <>
                 <div className="check-summary">
-                  {[
-                    ['未確認の候補', issues.filter((x) => !x.resolution).length, 'amber'],
-                    ['数値の一致', matches.filter((x) => x.ok).length + ' / ' + matches.length, 'green'],
-                    ['登録資料', d.documents.length, ''],
-                  ].map(([a, b, c]) => (
-                    <div key={a} className="panel">
-                      <small>{a}</small>
-                      <div className={'check-metric ' + c}>{b}</div>
-                    </div>
-                  ))}
+                  <button
+                    className="panel waiting"
+                    title="絞り込みを解除して未確認を表示"
+                    onClick={allOpen}
+                  >
+                    <span className="summary-icon">
+                      <ListChecks size={26} />
+                    </span>
+                    <span>
+                      <span>未確認の候補</span>
+                      <b>
+                        {openCount}
+                        <small> 件</small>
+                      </b>
+                    </span>
+                    <ChevronRight size={16} />
+                  </button>
+                  <button
+                    className="panel matching"
+                    onClick={() => go('metrics')}
+                    title="数値の照合を開く"
+                  >
+                    <MatchGraphic good={good} all={matches.length} />
+                    <span>
+                      <span>数値の一致</span>
+                      <b>
+                        {matches.length ? (
+                          <>
+                            {good}
+                            <small> / {matches.length}</small>
+                          </>
+                        ) : (
+                          '—'
+                        )}
+                      </b>
+                    </span>
+                    <ChevronRight size={16} />
+                  </button>
+                  <button
+                    className="panel registered"
+                    onClick={() => go('documents')}
+                    title="登録した資料を開く"
+                  >
+                    <span className="summary-icon">
+                      <Files size={24} />
+                    </span>
+                    <span>
+                      <span>登録資料</span>
+                      <b>
+                        {d.documents.length}
+                        <small> 件</small>
+                      </b>
+                    </span>
+                    <ChevronRight size={16} />
+                  </button>
                 </div>
                 {(!d.metrics.length || conflicts.length > 0) && (
                   <div className="notice between">
@@ -483,7 +701,7 @@ function Inspection() {
                     <Btn onClick={() => go('metrics')}>基準値へ</Btn>
                   </div>
                 )}
-                <div className="between">
+                <div className="between check-filters">
                   <div className="row grow">
                     <SearchBox value={q} set={setQ} placeholder="指摘・原文を検索" />
                     <select
@@ -509,13 +727,13 @@ function Inspection() {
                 </div>
                 {curr ? (
                   <div className="check-grid">
-                    <div className="stack compact check-left">
+                    <div className="stack compact check-left" aria-label="チェック候補" role="group">
                       {visible.map((r) => (
                         <button
                           className="issue-row"
                           key={r.id}
                           aria-pressed={curr.id === r.id}
-                          onClick={() => setId(r.id)}
+                          onClick={() => inspect(r, true)}
                         >
                           {r.resolution ? (
                             <CheckCircle2 size={19} className="green" />
@@ -532,24 +750,72 @@ function Inspection() {
                               </small>
                             </div>
                           </div>
+                          <ChevronRight size={16} className="issue-next" />
                         </button>
                       ))}
                     </div>
-                    <Section
-                      title={curr.title}
-                      actions={
+                    <div className="panel sticky stack inspection-pane">
+                      <div className="between pane-controls">
+                        <div>
+                          <Btn
+                            variant="ghost small back-to-list"
+                            icon={ListFilter}
+                            onClick={() => {
+                              const row = document.querySelector('.issue-row[aria-pressed=true]')
+                              row?.focus({ preventScroll: true })
+                              row?.scrollIntoView({ block: 'center' })
+                            }}
+                          >
+                            候補一覧
+                          </Btn>
+                          <span className="inspect-status" tabIndex={-1} aria-live="polite">
+                            {position + 1} / {visible.length} 件
+                          </span>
+                        </div>
+                        <div className="row tight">
+                          <Btn
+                            variant="icon"
+                            icon={ChevronLeft}
+                            aria-label="前の候補"
+                            title="前の候補"
+                            disabled={position <= 0}
+                            onClick={() => inspect(visible[position - 1])}
+                          />
+                          <Btn
+                            variant="icon"
+                            icon={ChevronRight}
+                            aria-label="次の候補"
+                            title="次の候補"
+                            disabled={position === visible.length - 1}
+                            onClick={() => inspect(visible[position + 1])}
+                          />
+                        </div>
+                      </div>
+                      <div className="between">
+                        <h2 className="grow">{curr.title}</h2>
                         <Tag tone={curr.resolution ? 'green' : curr.level === '確認' ? 'amber' : 'red'}>
                           {curr.resolution ? '確認済み' : curr.level}
                         </Tag>
-                      }
-                      className="sticky stack"
-                    >
-                      <p>{curr.detail}</p>
+                      </div>
+                      {curr.comparison ? (
+                        <Values
+                          values={curr.comparison}
+                          edit={() =>
+                            open(
+                              'metrics',
+                              d.metrics.find((m) => m.id === curr.comparison.metric),
+                            )
+                          }
+                        />
+                      ) : (
+                        <p className="issue-detail">{curr.detail}</p>
+                      )}
                       <div className="stack compact">
-                        <small>
+                        <small className="row tight">
+                          <FileText size={15} />
                           {source?.name || '関連情報'} {curr.line ? curr.line + '行目' : ''}
                         </small>
-                        <div className="evidence">{curr.text || '記載なし'}</div>
+                        <Evidence item={curr} />
                         {curr.other && <small>照合元　{curr.other}</small>}
                       </div>
                       {curr.resolution && (
@@ -558,7 +824,7 @@ function Inspection() {
                           <p>{curr.resolution.reason}</p>
                         </div>
                       )}
-                      <div className="row">
+                      <div className="row inspect-actions">
                         {source ? (
                           <Btn icon={Pencil} onClick={() => open('documents', source, curr.line)}>
                             原文を編集
@@ -597,15 +863,32 @@ function Inspection() {
                       <small>
                         元ファイルは変更しません。抽出したテキストと実際の提出物を照らし合わせてください。
                       </small>
-                    </Section>
+                    </div>
                   </div>
                 ) : (
                   <Section>
                     <Blank
                       icon={CheckCircle2}
-                      title="表示対象の候補はありません"
+                      title={
+                        type || q
+                          ? '条件に合う候補がありません'
+                          : status === 'open'
+                            ? '未確認の候補はありません'
+                            : '表示対象の候補はありません'
+                      }
                       note="見落としがない保証ではありません。基準値や図表を原本でも確認してください。"
-                    />
+                    >
+                      {(type || q) && (
+                        <Btn
+                          onClick={() => {
+                            setQ('')
+                            setType('')
+                          }}
+                        >
+                          条件をリセット
+                        </Btn>
+                      )}
+                    </Blank>
                   </Section>
                 )}
               </>
@@ -627,9 +910,12 @@ function Inspection() {
             </p>
             <div className="cards">
               {d.documents.map((x) => (
-                <Section key={x.id} className="stack">
+                <Section key={x.id} className="stack doc-card">
                   <div className="between">
-                    <Tag>{x.kind}</Tag>
+                    <div className="row tight">
+                      <FileText size={22} />
+                      <Tag>{x.kind}</Tag>
+                    </div>
                     <small>{x.text.length.toLocaleString()}字</small>
                   </div>
                   <h3>{x.name}</h3>
@@ -825,23 +1111,72 @@ function Inspection() {
             title="日英の段落を比較"
             note="同じ箇所を並べて、数値や否定、増減表現の違いを確認します。"
           >
-            <Btn
-              onClick={() => {
-                setA('')
-                setB('')
-              }}
-            >
-              入力をクリア
-            </Btn>
+            {a.trim() && b.trim() && (
+              <Btn
+                variant="soft"
+                icon={ScanSearch}
+                onClick={() =>
+                  document.getElementById('translation-result')?.scrollIntoView({ block: 'center' })
+                }
+              >
+                違いを確認 ・ {hints.length}件
+              </Btn>
+            )}
+            {(a || b) && (
+              <Btn
+                icon={RotateCcw}
+                onClick={() => {
+                  if (dirty && !confirm('手入力した内容を含む、日英比較の入力をクリアしますか？')) return
+                  setA('')
+                  setB('')
+                }}
+              >
+                入力をクリア
+              </Btn>
+            )}
           </Heading>
           <div className="stack">
+            {!a && !b && pair && (
+              <div className="compare-pair">
+                <div className="row nowrap grow">
+                  <Globe2 size={24} />
+                  <div>
+                    <small>この原稿セットにある本文と翻訳版</small>
+                    <strong>
+                      {originals[0].name}　×　{translations[0].name}
+                    </strong>
+                  </div>
+                </div>
+                <Btn
+                  variant="primary"
+                  icon={Files}
+                  onClick={() => {
+                    setA(originals[0].text)
+                    setB(translations[0].text)
+                    revealComparison()
+                  }}
+                >
+                  2件を並べて比較
+                </Btn>
+              </div>
+            )}
             <div className="grid2">
               {compareInput('日本語', a, setA, '論文本文')}
               {compareInput('英語', b, setB, '翻訳版')}
             </div>
-            <Section title="確認の手がかり">
+            <Section
+              id="translation-result"
+              title="確認の手がかり"
+              actions={
+                a.trim() && b.trim() ? (
+                  <Tag tone={hints.length ? 'amber' : 'gray'}>{hints.length}件</Tag>
+                ) : null
+              }
+            >
               {!a.trim() || !b.trim() ? (
-                <p className="muted">両方の文章を入力してください。</p>
+                <p className="muted">
+                  両方の文章を入力すると、ここに違いが表示されます。入力内容は保存しません。
+                </p>
               ) : (
                 <div className="stack compact">
                   {hints.length ? (
@@ -854,7 +1189,7 @@ function Inspection() {
                     <p>対象となる語の違いは検出されませんでした。</p>
                   )}
                   <small>
-                    語句と数値の出現を比較しています。意味の等価性や翻訳の正確さは判定できません。この画面への入力は保存しません。
+                    語句と数値の出現を比較しています。図番号なども含み、単位換算や意味の一致は判定しません。入力内容は保存しません。
                   </small>
                 </div>
               )}

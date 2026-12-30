@@ -106,3 +106,47 @@ test('sets isolate projects and migrate existing work unchanged', () => {
   assert.throws(() => switchFolder(two, 'unlisted'))
   assert.ok(!validate({ ...two, folders: [{ ...two.folders[0], data: {} }] }))
 })
+
+test('link exact normalized text to a comparison and express percent changes in points', () => {
+  const issues = analyze(demo).issues
+  const row = issues.find((i) => i.comparison?.actual === '4.8%')
+  assert.equal(row.comparison.expected, '4.2%')
+  assert.equal(row.comparison.delta, '+0.6ポイント')
+  assert.equal(row.text.slice(...row.span), '4.8%')
+  for (const r of issues.filter((i) => i.span)) assert.ok(r.span[0] >= 0 && r.span[1] <= r.text.length)
+})
+test('preserve the printed figure and handle conversions and mismatched units separately', () => {
+  const input = (text) =>
+    analyze({
+      ...empty,
+      documents: [{ id: 't', text, kind: '論文本文' }],
+      metrics: [
+        {
+          id: 'v',
+          label: '反応時間',
+          unit: 'ms',
+          aliases: 'response time',
+          source: '測定',
+          value: 820,
+          tolerance: 1,
+        },
+      ],
+    }).issues.find((r) => r.comparison)
+  for (const [text, part, delta] of [
+    ['2026年、反応時間は０．８０ 秒。', '0.80 秒', '-20ms'],
+    ['1,200msの反応時間', '1,200ms', '+380ms'],
+    ['response time = 10%', '10%', null],
+    ['反応時間は42。', '42', null],
+  ]) {
+    const r = input(text)
+    assert.equal(r.text.slice(...r.span), part)
+    assert.equal(r.comparison.delta, delta)
+  }
+})
+
+test('bilingual cues keep minus signs and name each language on narrow layouts', () => {
+  assert.deepEqual(translationHints('−0.82 と １２．５％', '-.82 and 12.5 %'), [])
+  assert.deepEqual(translationHints('1,000名', '1000 participants'), [])
+  assert.deepEqual(translationHints('-5', '5'), ['日本語だけにある数値　-5', '英語だけにある数値　5'])
+  assert.ok(translationHints('有意ではない', 'significant').some((t) => t.includes('日本語')))
+})
