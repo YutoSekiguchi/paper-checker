@@ -133,3 +133,8 @@
     gap: 2px;
   }
 }
+@media (pointer: coarse) {
+  .folder-row #which-folder {
+    min-height: 44px;
+  }
+}
