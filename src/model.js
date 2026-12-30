@@ -64,7 +64,12 @@ export function switchFolder(d, id, remove = false) {
   if (!next) throw Error('原稿セットが見つかりません。')
   const rest = d.folders.filter((x) => x !== next)
   if (!remove) rest.unshift({ ...prior, data: group(d) })
-  return { ...group(next.data), activeFolder: { name: next.name, id: next.id }, folders: rest }
+  return {
+    ...(d.sourceCaption ? { sourceCaption: d.sourceCaption } : {}),
+    ...group(next.data),
+    activeFolder: { name: next.name, id: next.id },
+    folders: rest,
+  }
 }
 export function saveFolder(d, name, mode) {
   if (!name?.trim()) throw Error('原稿セット名を入力してください。')
@@ -75,6 +80,7 @@ export function saveFolder(d, name, mode) {
     return { ...d, activeFolder: { ...prior, name: name.trim() }, folders: d.folders || [] }
   return {
     ...structuredClone(empty),
+    ...(d.sourceCaption ? { sourceCaption: d.sourceCaption } : {}),
     ...(mode === 'reference' || mode === 'revision'
       ? { metrics: structuredClone(d.metrics), reviews: structuredClone(d.reviews) }
       : {}),
@@ -244,6 +250,7 @@ function metricDifference(value, unit, metric) {
 export function analyze(d) {
   const issues = [],
     matches = [],
+    indirect = [],
     lines = new Map(),
     refs = new Set(),
     metrics = d.metrics.map((m) => [m, metricRegex(m)])
@@ -252,7 +259,8 @@ export function analyze(d) {
     const id = JSON.stringify([row.doc, row.line, type, title, row.text.slice(0, 180), detail, other])
     if (found.has(id)) return
     found.add(id)
-    issues.push({ ...row, id, type, level, title, detail, other, ...evidence })
+    const target = evidence.externalFigure ? indirect : issues
+    target.push({ ...row, id, type, level, title, detail, other, ...evidence })
   }
   for (const doc of d.documents) {
     const list = getlines(doc)
@@ -314,16 +322,24 @@ export function analyze(d) {
       }
       for (const m of t.matchAll(/(?:\b(Fig(?:ure)?\.?|Table)|(図|表))\s*(\d+)/giu)) {
         const key = fig(m[1] || m[2], m[3])
-        if (!figures.has(key) && !t.match(stopwords))
-          add(
-            row,
-            '確認',
-            '参照',
-            key + ' の見出しが未検出',
-            '同じ資料内に見出しが見つかりません。図の中の文字や別ファイルも確認してください。',
-            '',
-            { span: [m.index, m.index + m[0].length] },
-          )
+        // A slide often points to a figure in the source paper or a cited work.
+        // Keep it inspectable and distinct from unresolved internal references.
+        if (m[2] === '表' && /(?:発|代|公|別紙発|評|年|時刻)$/.test(t.slice(0, m.index))) continue
+        if (figures.has(key) || t.match(stopwords)) continue
+        const externalFigure =
+          ['発表資料', '補足資料'].includes(doc.kind) &&
+          /(?:^\s*\[\d+\]|本研究|抜粋|出典|本論文|引用|©|§|参考|et al\.|資料|改変|掲載)/iu.test(t)
+        add(
+          row,
+          '確認',
+          '参照',
+          externalFigure ? key + ' の参照先を確認' : key + ' の見出しが未検出',
+          externalFigure
+            ? '論文や引用元の図表を指す可能性があります。同じ資料内で対応する見出しは見つかりません。'
+            : '同じ資料内に見出しが見つかりません。図の中の文字や別ファイルも確認してください。',
+          '',
+          { span: [m.index, m.index + m[0].length], externalFigure },
+        )
       }
       for (const m of t.matchAll(/\\(?:auto|eq|c|C)?ref\{([^}]+)}/g))
         if (!labels.has(m[1]))
@@ -425,7 +441,8 @@ export function analyze(d) {
       )
   const done = new Map(d.resolutions.map((r) => [r.id, r]))
   issues.sort((a, b) => Number(a.level === '確認') - Number(b.level === '確認'))
-  return { issues: issues.map((r) => ({ ...r, resolution: done.get(r.id) })), matches }
+  const resolved = (r) => ({ ...r, resolution: done.get(r.id) })
+  return { issues: issues.map(resolved), matches, indirect: indirect.map(resolved) }
 }
 
 export function aggregate(text) {

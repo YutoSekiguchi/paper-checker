@@ -150,3 +150,30 @@ test('bilingual cues keep minus signs and name each language on narrow layouts',
   assert.deepEqual(translationHints('-5', '5'), ['日本語だけにある数値　-5', '英語だけにある数値　5'])
   assert.ok(translationHints('有意ではない', 'significant').some((t) => t.includes('日本語')))
 })
+
+test('separate source-paper references without suppressing missing figures in the manuscript or an internal slide', () => {
+  const data = {
+    ...empty,
+    documents: [
+      {
+        id: 'a',
+        kind: '発表資料',
+        text: '[1] 先行研究から Fig. 4 を引用\n図7に本日の実測値を示す\n研究発表 2026',
+      },
+      { id: 'b', kind: '論文本文', text: '本研究の図5を参照。' },
+      { id: 'c', kind: '補足資料', text: '出典：先行論文 表3\nTODO: 削除' },
+    ],
+  }
+  const result = analyze(data)
+  assert.deepEqual(
+    result.indirect.map((x) => x.title),
+    ['図4 の参照先を確認', '表3 の参照先を確認'],
+  )
+  assert.equal(result.issues.filter((x) => x.type === '参照').length, 2)
+  assert.ok(result.issues.some((x) => x.type === '下書き'))
+  const again = analyze({
+    ...data,
+    resolutions: [{ id: result.indirect[0].id, reason: 'cited', at: 'today' }],
+  })
+  assert.equal(again.indirect[0].resolution.reason, 'cited')
+})

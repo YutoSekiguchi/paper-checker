@@ -18,7 +18,8 @@ import {
   form,
   required,
 } from './ui'
-import { useState, useEffect, useMemo, useRef } from 'react'
+import { ReceiveMaterial } from './receive'
+import { useState, useEffect, useMemo, useRef, useEffectEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import { uid, localDay, download, csv, textOf, replaceBy } from './data'
 import './app.css'
@@ -177,6 +178,25 @@ function App() {
   const { data: d, set, notify, go } = useApp()
   const [mode, setMode] = useState('')
   const here = currentFolder(d)
+  const linkToSet = useEffectEvent(() => {
+    const query = new URLSearchParams(location.hash.slice(1))
+    const id = query.get('set')
+    if (!id || !document.querySelector('meta[name="research-session"]')) return
+    if (!folders(d).some((row) => row.id === id)) {
+      notify('リンク先の原稿セットが見つかりません。', true)
+      return
+    }
+    if (here.id !== id) set(switchFolder(d, id), false)
+    query.delete('set')
+    history.replaceState(
+      null,
+      '',
+      location.pathname + location.search + (query.size ? '#' + query.toString() : ''),
+    )
+  })
+  useEffect(() => {
+    linkToSet()
+  }, [])
   const hasDraft = useRef(false)
   const leaveComparison = () =>
     !hasDraft.current ||
@@ -288,7 +308,10 @@ function Inspection({ hasDraft }) {
     [b, setB] = useState(''),
     [batch, setBatch] = useState(null),
     [processing, setProcessing] = useState('')
-  const { issues, matches } = useMemo(() => analyze(d), [d])
+  const [includeRefs, setIncludeRefs] = useState(false)
+  const analysis = useMemo(() => analyze(d), [d])
+  const { matches, indirect } = analysis
+  const issues = includeRefs ? [...analysis.issues, ...indirect] : analysis.issues
   const suggestions = useMemo(() => suggestMetrics(d.documents, d.metrics), [d.documents, d.metrics])
   const conflicts = suggestions.filter((g) => g.options.length > 1)
   const visible = issues.filter(
@@ -415,7 +438,7 @@ function Inspection({ hasDraft }) {
     setModal(null)
     notify(k === 'resolutions' ? '確認を記録しました' : '保存して再チェックしました')
   }
-  async function loadDocs(fs) {
+  async function loadDocs(fs, sourceKind = '') {
     if (fs.length > 15) throw Error('15件以内で選択してください。')
     const rows = []
     try {
@@ -428,13 +451,15 @@ function Inspection({ hasDraft }) {
           text,
           name: f.name,
           kind:
-            /\.bib$/i.test(f.name) || /^\s*@[a-z]+\s*[{(]\s*[^\s,]+,/iu.test(text)
-              ? '参考文献'
-              : /\.pptx$|slide|発表/i.test(f.name)
-                ? '発表資料'
-                : /訳|english|_en\b/i.test(f.name)
-                  ? '翻訳版'
-                  : '論文本文',
+            sourceKind === 'slides'
+              ? '発表資料'
+              : /\.bib$/i.test(f.name) || /^\s*@[a-z]+\s*[{(]\s*[^\s,]+,/iu.test(text)
+                ? '参考文献'
+                : /\.pptx$|slide|発表/i.test(f.name)
+                  ? '発表資料'
+                  : /訳|english|_en\b/i.test(f.name)
+                    ? '翻訳版'
+                    : '論文本文',
         })
       }
       if (rows.length === 1) {
@@ -591,6 +616,13 @@ function Inspection({ hasDraft }) {
   ])
   return (
     <>
+      <ReceiveMaterial
+        action="内容を確認"
+        context={'「' + currentFolder(d).name + '」に追加する前に、本文と資料の種類を確認できます。'}
+        receive={async (file, source) => {
+          await loadDocs([file], source.kind)
+        }}
+      />
       <Shortcuts
         title="登録資料"
         icon={Files}
@@ -685,6 +717,24 @@ function Inspection({ hasDraft }) {
                     <ChevronRight size={16} />
                   </button>
                 </div>
+                {indirect.length > 0 && (
+                  <div className="external-cites">
+                    <label className="check">
+                      <input
+                        type="checkbox"
+                        checked={includeRefs}
+                        onChange={(e) => {
+                          setIncludeRefs(e.target.checked)
+                          allOpen()
+                        }}
+                      />
+                      引用元などの図表参照も表示（{indirect.length}件）
+                    </label>
+                    <small>
+                      発表資料や補足資料にある出典付きの参照などを分けました。オンにすると確認とCSV出力の対象に含まれます。
+                    </small>
+                  </div>
+                )}
                 {(!d.metrics.length || conflicts.length > 0) && (
                   <div className="notice between">
                     <span>

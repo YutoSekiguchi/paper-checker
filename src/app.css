@@ -589,3 +589,17 @@
     height: 160px;
   }
 }
+
+.external-cites {
+  display: grid;
+  gap: 5px;
+  border-block: 1px solid var(--line);
+  padding: 12px 2px;
+}
+.external-cites .check {
+  font-weight: 580;
+  font-size: 14px;
+}
+.external-cites small {
+  padding-left: 26px;
+}
