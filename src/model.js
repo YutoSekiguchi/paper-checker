@@ -66,6 +66,7 @@ export function switchFolder(d, id, remove = false) {
   if (!remove) rest.unshift({ ...prior, data: group(d) })
   return {
     ...(d.sourceCaption ? { sourceCaption: d.sourceCaption } : {}),
+    ...(d.localEdition ? { localEdition: d.localEdition } : {}),
     ...group(next.data),
     activeFolder: { name: next.name, id: next.id },
     folders: rest,
@@ -81,6 +82,7 @@ export function saveFolder(d, name, mode) {
   return {
     ...structuredClone(empty),
     ...(d.sourceCaption ? { sourceCaption: d.sourceCaption } : {}),
+    ...(d.localEdition ? { localEdition: d.localEdition } : {}),
     ...(mode === 'reference' || mode === 'revision'
       ? { metrics: structuredClone(d.metrics), reviews: structuredClone(d.reviews) }
       : {}),
@@ -238,7 +240,31 @@ function getlines(doc) {
     }))
   })
 }
-const stopwords = /^(Fig(?:ure)?\.?|Table|図|表)\s*(\d+)\s*[:.．：　\- ]/iu
+const stopwords = /^(Fig(?:ure)?\.?|Table|図|表)\s*(\d+)\s*(?:[:.．：　\- ]|$)/iu
+// Keep a nearby statement of significance tied to the same sentence and
+// comparison as the p value. PDF extraction can split a negation across lines.
+function claimsSignificance(rows, index, offset) {
+  const t = rows[index].text
+  const previous = rows
+    .slice(Math.max(0, index - 3), index)
+    .map((r) => r.text)
+    .join(' ')
+    .slice(-390)
+  const prior = (previous + ' ' + t.slice(0, offset))
+    .split(/[。!?！？;；]|\.(?=\s+[A-Z])|\b(?:whereas|but|however)\b|一方/iu)
+    .at(-1)
+  const after = t
+    .slice(offset)
+    .split(/[。!?！？;；]|\.(?=\s+[A-Z])|\b(?:whereas|but|however)\b|一方/iu)[0]
+  const local = prior.slice(-offset || prior.length) + ' ' + after
+  const context = prior + ' ' + after
+  return (
+    /有意(?:であった|だった|差があ)|\bsignificant\b/i.test(local) &&
+    !/非有意|有意(?:差)?(?:で|は|が)?(?:は)?(?:な|認められな)|\b(?:neither|nor|not|insignificant)\b|\bno (?:statistically )?significant/i.test(
+      context,
+    )
+  )
+}
 // Difference is always manuscript minus reference, after conversion to the reference unit.
 function metricDifference(value, unit, metric) {
   if (value === null || !Number.isFinite(value) || Boolean(unit) !== Boolean(metric.unit)) return null
@@ -283,9 +309,16 @@ export function analyze(d) {
         labels.add(l[1])
       }
     }
-    for (const row of list) {
+    for (const [index, row] of list.entries()) {
       const t = row.text
-      if (/(?:TODO|FIXME|XXX+|未記入|要修正|要確認|仮置き|[?？]{2,}|#REF!|NaN|undefined)/i.test(t))
+      // "NaN" is a numerical marker. Do not match a substring of an author's
+      // name, a model name or an ordinary word in the middle of a sentence.
+      if (
+        /(?:未記入|要修正|要確認|仮置き|[?？]{2,}|#REF!)/i.test(t) ||
+        /(?:^|[^a-z0-9])(?:TODO|FIXME|XXX+|undefined)(?![a-z0-9])/i.test(t) ||
+        /(?:^|[^a-zA-Z0-9])(?:NaN|NAN)(?![a-zA-Z0-9])/.test(t) ||
+        /(?:^|[=:,\t])\s*nan\s*(?=$|[,;%\t])/.test(t)
+      )
         add(row, '確認', '下書き', '仮の表記が残っています', '確認後、提出版から取り除いてください。')
       for (const m of t.matchAll(/\bp\s*([=<>≤≥])\s*(-?(?:\d+(?:\.\d+)?|\.\d+))/gi)) {
         const p = Number(m[2]),
@@ -302,12 +335,7 @@ export function analyze(d) {
           )
         else if (p === 0 && m[1] === '=')
           add(row, '確認', '統計', 'p値が0と記載されています', '元の桁数と丸め処理を確認してください。')
-        else if (
-          p >= 0.05 &&
-          m[1] === '=' &&
-          /有意(?:であった|だった|差があ)|\bsignificant\b/i.test(t) &&
-          !/非有意|not (?:statistically )?significant|insignificant|no significant/i.test(t)
-        )
+        else if (p >= 0.05 && m[1] === '=' && claimsSignificance(list, index, m.index))
           add(
             row,
             '確認',

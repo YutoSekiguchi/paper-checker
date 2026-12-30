@@ -177,3 +177,43 @@ test('separate source-paper references without suppressing missing figures in th
   })
   assert.equal(again.indirect[0].resolution.reason, 'cited')
 })
+
+test('draft markers are words or numeric tokens, not substrings', () => {
+  const drafts = (text) =>
+    analyze({
+      documents: [{ id: 'doc', kind: '論文本文', name: 'draft', text }],
+      metrics: [],
+      resolutions: [],
+      reviews: [],
+    }).issues.filter((x) => x.type === '下書き')
+  assert.equal(drafts('maintenance, banana, nanometer, Nan Smith, version-nano, Todos').length, 0)
+  assert.equal(
+    drafts('実測値はNaNです。\n値 = nan, 7\nTODO: revise\n作業を要確認\n(fixme)\n訂正XXX').length,
+    6,
+  )
+})
+
+test('recognizes isolated figure numbers and scopes significance to the tested comparison', () => {
+  const inspect = (text) =>
+    analyze({
+      documents: [{ id: 'a', kind: '論文本文', name: 'text', text }],
+      metrics: [],
+      resolutions: [],
+      reviews: [],
+    }).issues
+  assert.equal(inspect('図2\n\n対象と方法\n方法は図2を参照。').length, 0)
+  assert.equal(
+    inspect('Neither the input\nnor the practice condition\n(p = .2) was significant.').length,
+    0,
+  )
+  assert.equal(
+    inspect('The first result was not (p = .2). The next result was significant (p = .01).').length,
+    0,
+  )
+  assert.equal(
+    inspect('The first result was not significant (p = .7). The second was significant (p = .39).')
+      .length,
+    1,
+  )
+  assert.equal(inspect('The result was significant (p = .52).').length, 1)
+})

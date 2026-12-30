@@ -174,6 +174,28 @@ function MatchGraphic({ good, all }) {
     </svg>
   )
 }
+function SourcePage({ doc, line }) {
+  if (
+    !doc ||
+    typeof doc.sourceRecord !== 'string' ||
+    !document.querySelector('meta[name="research-session"]')
+  )
+    return null
+  const page =
+    line && Array.isArray(doc.pageStarts)
+      ? doc.pageStarts.filter((n) => Number.isSafeInteger(n) && n > 0 && n <= line).length
+      : 0
+  return (
+    <a
+      className="link"
+      href={'/#material=' + encodeURIComponent(doc.sourceRecord) + '&page=' + (page || 1)}
+      rel="noopener noreferrer"
+      target="_blank"
+    >
+      {page ? '原本の' + page + 'ページを開く' : 'このMacの原本を開く'} ↗
+    </a>
+  )
+}
 function App() {
   const { data: d, set, notify, go } = useApp()
   const [mode, setMode] = useState('')
@@ -186,7 +208,14 @@ function App() {
       notify('リンク先の原稿セットが見つかりません。', true)
       return
     }
-    if (here.id !== id) set(switchFolder(d, id), false)
+    if (here.id !== id) {
+      if (mode || hasDraft.current || document.querySelector('dialog[open]')) {
+        notify('入力中の原稿はそのままです。編集を終えてから原稿セットを切り替えてください。', true)
+        return
+      }
+      set(switchFolder(d, id), false)
+      go('issues')
+    }
     query.delete('set')
     history.replaceState(
       null,
@@ -195,7 +224,10 @@ function App() {
     )
   })
   useEffect(() => {
-    linkToSet()
+    const open = () => linkToSet()
+    open()
+    window.addEventListener('hashchange', open)
+    return () => window.removeEventListener('hashchange', open)
   }, [])
   const hasDraft = useRef(false)
   const leaveComparison = () =>
@@ -415,6 +447,7 @@ function Inspection({ hasDraft }) {
     if (k === 'documents') {
       required(obj.name)
       required(obj.text)
+      if (obj.text !== x.text) delete obj.pageStarts
       if (modal.prior) {
         if (fd.get('replace') === 'replace') obj.id = modal.prior.id
         else if (obj.name === modal.prior.name)
@@ -865,6 +898,7 @@ function Inspection({ hasDraft }) {
                           <FileText size={15} />
                           {source?.name || '関連情報'} {curr.line ? curr.line + '行目' : ''}
                         </small>
+                        <SourcePage doc={source} line={curr.line} />
                         <Evidence item={curr} />
                         {curr.other && <small>照合元　{curr.other}</small>}
                       </div>
@@ -969,6 +1003,7 @@ function Inspection({ hasDraft }) {
                     <small>{x.text.length.toLocaleString()}字</small>
                   </div>
                   <h3>{x.name}</h3>
+                  <SourcePage doc={x} />
                   <p className="pre muted">
                     {x.text.slice(0, 140)}
                     {x.text.length > 140 ? '…' : ''}
